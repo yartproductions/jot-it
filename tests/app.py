@@ -17,6 +17,7 @@ with sync_playwright() as p:
     b = p.chromium.launch(executable_path=CHROME, args=['--no-sandbox'])
     ctx = b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2)
     ctx.route('https://fonts.*/**', lambda r: r.abort())
+    ctx.add_init_script("if(!localStorage.getItem('jotit.v1'))localStorage.setItem('jotit.v1',JSON.stringify({seeded:'test'}))")
     pg = ctx.new_page(); pg.on('pageerror', lambda e: errors.append(str(e)))
     pg.goto(url); pg.wait_for_timeout(400)
     shot = lambda n: pg.screenshot(path=f'/tmp/jot-{n}.png')
@@ -30,7 +31,7 @@ with sync_playwright() as p:
     pg.mouse.click(box['x'] + box['width'] * .5, box['y'] + box['height'] * .9); pg.wait_for_timeout(150)
     check('pushing the pad shows a highlight', pg.locator('.foc').count() == 1)
     # a plan 2 hours out: free time is shown forwards
-    act('open', 'plans'); act('newPlan')
+    act('open', 'plans'); pg.click('[data-act="newPlan"]')
     pg.fill('#plName', 'Class')
     pg.evaluate("document.getElementById('plAt').value=(d=>{d=new Date(Date.now()+2*3600e3);d.setSeconds(0,0);return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,16)})()")
     act('savePlan'); pg.wait_for_timeout(200)
@@ -41,7 +42,7 @@ with sync_playwright() as p:
     shot('jot')
     home(); act('open', 'today'); pg.wait_for_timeout(150)
     t = pg.inner_text('#view')
-    check('Today shows free time forwards', "FREE FOR" in t and 'then start getting ready at' in t and pg.locator('.blocks i').count() >= 6 and 'EACH BLOCK = 10 MIN' in t and "You don’t have to watch the clock" in t, t[:300])
+    check('Today shows free time forwards', "FREE FOR" in t and 'then get ready for class at' in t and pg.locator('.blocks i').count() >= 6 and 'EACH BLOCK = 10 MIN' in t and "You don’t have to watch the clock" in t, t[:300])
     check('Today suggests a jot that fits', 'Reply to advisor' in t and 'START IT NOW' in t)
     check('the real event time is hidden by default', 'Class' not in t.split('THE REST')[0], t[:200])
     shot('today')
@@ -49,7 +50,7 @@ with sync_playwright() as p:
     pg.evaluate('jotitDebug.S.settings.quiet=false')   # the test may run at night
     sch = pg.evaluate("jotitDebug.buildSchedule()")
     titles = [x['title'] for x in sch]
-    check('reminders: heads-up + "start getting ready now" + repeats', any(x.startswith('In 10 min: start getting ready') for x in titles) and 'Start getting ready now' in titles and sum(1 for x in sch if x['group'].startswith('ev:')) >= 5, titles[:8])
+    check('reminders: heads-up + "start getting ready now" + repeats', any(x.startswith('In 10 min: get ready for class') for x in titles) and 'Get ready for class now' in titles and sum(1 for x in sch if x['group'].startswith('ev:')) >= 5, titles[:8])
     check('waiting check-ins during the free time', any(x['group'] == 'wait' for x in sch))
     # Find It
     home(); act('open', 'find'); act('newItem'); pg.fill('#itName', 'Keys'); pg.fill('#itWhere', 'Hook by the door'); act('saveItem'); pg.wait_for_timeout(100)

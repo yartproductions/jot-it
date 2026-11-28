@@ -7,7 +7,7 @@
 /* ---------------- storage ---------------- */
 const KEY = 'jotit.v1';
 const DEFAULTS = {
-  jots: [], items: [], events: [], routines: [], runs: [],
+  jots: [], items: [], events: [], routines: [], runs: [], week: [], planLib: [], doneKeys: {}, seeded: '',
   leave: { list: ['Keys', 'Wallet', 'Charger', 'ID card', 'Headphones'], day: '', checked: [] },
   dismissed: [], restUntil: 0, run: null, focus: null, notifyAsked: false,
   settings: { startNotAt: true, showFree: true, suggestGaps: true, waitingCheck: true, showRealTime: false,
@@ -62,6 +62,8 @@ function haptic(kind = 'selection') {
 /* ---------------- routines: effective start, gradual shifting ---------------- */
 // A routine may be shifting slowly from one time to another: 15 min every N days.
 function routineTime(r, day = now()) {
+  const own = r.at?.[new Date(day).getDay()];   // a different start on some days (e.g. early class)
+  if (own) return own;
   if (!r.shift) return r.time;
   const { from, to, step = 15, every = 4, since } = r.shift;
   const days = Math.max(0, Math.floor((at('12:00', day) - at('12:00', since)) / 864e5));
@@ -83,23 +85,40 @@ const routineToday = (r, day = now()) => (r.days || [0, 1, 2, 3, 4, 5, 6]).inclu
 const routineMins = r => r.steps.reduce((a, s) => a + (+s.mins || 0), 0);
 const ranToday = r => S.runs.some(x => x.rid === r.id && x.day === dayKey() && x.finished);
 
-/* ---------------- "starts": what you need to begin next, with the backwards maths done ---------------- */
-function starts(from = now()) {
-  const out = [];
-  for (const e of S.events) {
-    if (e.at <= from - 30 * MIN || e.readied) continue;
-    const prep = +e.prep || 0, travel = +e.travel || 0, buf = +S.settings.buffer || 0;
-    const startBy = e.at - (prep + travel + buf) * MIN;
-    out.push({ kind: 'event', id: e.id, label: prep ? 'start getting ready' : travel ? 'head out' : 'start ' + e.name, name: e.name,
-      startBy, leaveBy: e.at - (travel + buf) * MIN, at: e.at, prep, travel, buf });
+/* ---------------- your day: fixed week + plug-in plans + one-offs ---------------- */
+// Everything with a time on a given day, as dated items. Plug-in plans can hang off the end of something
+// ("after work"): you leave when that ends, so there's no separate getting-ready time.
+function dayItems(day) {
+  const dow = new Date(day).getDay(), dk = dayKey(day), out = [];
+  for (const w of S.week) if ((w.days || []).includes(dow))
+    out.push({ kind: 'week', id: w.id, key: 'wk:' + w.id + ':' + dk, name: w.name, type: w.type, at: at(w.start, day), end: at(w.end, day), prep: +w.prep || 0, travel: +w.travel || 0 });
+  for (const p of S.planLib) {
+    if (!((p.on && (p.days || []).includes(dow)) || (p.plugged || []).includes(dk))) continue;
+    let t = at(p.time || '12:00', day), after = null;
+    if (p.after) { after = out.find(x => x.kind === 'week' && x.id === p.after); if (!after) continue; t = after.end + (+p.travel || 0) * MIN; }
+    out.push({ kind: 'plan', id: p.id, key: 'pl:' + p.id + ':' + dk, name: p.name, at: t, end: t + (+p.mins || 30) * MIN, prep: after ? 0 : +p.prep || 0, travel: +p.travel || 0, after: after ? after.name : '' });
   }
-  for (const r of S.routines) {
-    for (const d of [0, 1]) {
-      const day = from + d * 864e5;
+  for (const e of S.events) if (!e.readied && dayKey(e.at) === dk)
+    out.push({ kind: 'event', id: e.id, key: 'ev:' + e.id + ':' + dk, name: e.name, at: e.at, end: e.at + (+e.mins || 60) * MIN, prep: +e.prep || 0, travel: +e.travel || 0 });
+  return out.filter(x => !S.doneKeys[x.key]).sort((a, b) => a.at - b.at);
+}
+const lower = n => String(n || '').toLowerCase();
+const busyNow = (t = now()) => dayItems(t).find(x => x.at <= t && t < x.end) || null;
+function starts(from = now()) {
+  const out = [], buf = +S.settings.buffer || 0;
+  for (const d of [0, 1]) {
+    const day = from + d * 864e5;
+    for (const x of dayItems(day)) {
+      if (x.at <= from - 30 * MIN) continue;
+      const lead = x.after ? x.travel : x.prep + x.travel + buf, startBy = x.at - lead * MIN;
+      const label = x.after ? 'head out to ' + lower(x.name).replace(/^(go |head )/, '') : x.prep ? 'get ready for ' + lower(x.name) : x.travel ? 'head out to ' + lower(x.name) : 'start ' + lower(x.name);
+      out.push({ ...x, label, startBy, leaveBy: x.at - (x.travel + (x.after ? 0 : buf)) * MIN, buf });
+    }
+    for (const r of S.routines) {
       if (!routineToday(r, day) || (d === 0 && ranToday(r))) continue;
       const t = at(routineTime(r, day), day);
       if (t < from - 60 * MIN) continue;
-      out.push({ kind: 'routine', id: r.id, label: 'start ' + r.name.toLowerCase(), name: r.name, startBy: t, at: r.doneBy ? at(r.doneBy, day) : t + routineMins(r) * MIN });
+      out.push({ kind: 'routine', id: r.id, key: 'rt:' + r.id + ':' + dayKey(day), label: 'start ' + lower(r.name) + ' routine', name: r.name, startBy: t, at: r.doneBy ? at(r.doneBy, day) : t + routineMins(r) * MIN });
     }
   }
   return out.sort((a, b) => a.startBy - b.startBy);
@@ -118,14 +137,15 @@ function buildSchedule() {
   const add = (n) => { if (n.at > t0 + 5000 && n.at < horizon && !(n.soft && inQuiet(n.at))) out.push(n); };
   const repeats = (base, count) => { for (let k = 1; k <= count; k++) add({ ...base, id: base.group + ':' + k, at: base.at + k * every * MIN, firm: k >= 2, body: base.again || base.body }); };
   for (const s of starts(t0)) {
-    const when = s.kind === 'event' ? s.name + (set.showRealTime || !set.startNotAt ? ' at ' + clock(s.at) : '') : s.name;
-    const group = (s.kind === 'event' ? 'ev:' : 'rt:') + s.id + ':' + dayKey(s.startBy);
+    const timed = s.kind !== 'routine';
+    const when = timed ? s.name + (set.showRealTime || !set.startNotAt ? ' at ' + clock(s.at) : '') : s.name;
+    const group = s.key;
     const head = s.label.charAt(0).toUpperCase() + s.label.slice(1);
     if (set.headsUp > 0) add({ id: group + ':h', group, at: s.startBy - set.headsUp * MIN, title: 'In ' + set.headsUp + ' min: ' + s.label,
-      body: s.kind === 'event' ? (set.startNotAt && !set.showRealTime ? 'For ' + s.name + '. You don’t need to watch the clock.' : 'For ' + when + '.') : 'Routine · ' + s.name });
+      body: timed ? (set.startNotAt && !set.showRealTime ? 'For ' + s.name + '. You don’t need to watch the clock.' : 'For ' + when + '.') : 'Routine · ' + s.name });
     const base = { id: group + ':0', group, at: s.startBy, title: head + ' now', actions: true,
-      body: s.kind === 'event' ? (s.prep + s.travel ? (s.prep + s.travel) + ' min until ' + (s.travel ? 'you leave.' : 'it starts.') : when) : routineFirst(s.id),
-      again: s.kind === 'event' ? 'Still need to ' + s.label + '. Tap Done once you have.' : 'Still going? Tap Done when you’ve started.' };
+      body: timed ? (s.prep + s.travel ? (s.prep + s.travel) + ' min until ' + (s.travel ? 'you leave.' : 'it starts.') : when) : routineFirst(s.id),
+      again: timed ? 'Still need to ' + s.label + '. Tap Done once you have.' : 'Still going? Tap Done when you’ve started.' };
     add(base); repeats(base, 4);
   }
   for (const j of S.jots) {
@@ -139,6 +159,7 @@ function buildSchedule() {
     for (let k = 1; k <= 3; k++) {
       const t = t0 + k * 20 * MIN;
       if (t > nx.startBy - (set.headsUp + 5) * MIN) break;
+      if (busyNow(t)) continue;
       const free = nx.startBy - t, fit = suggestion(free);
       add({ id: 'wait:' + k, group: 'wait', at: t, soft: true, title: 'Still waiting? ' + dur(free).toLowerCase() + ' free',
         body: fit ? '“' + fit.text.slice(0, 40) + '” fits. Or rest on purpose.' : 'Rest on purpose, or one small thing.' });
@@ -159,7 +180,7 @@ function applyAction(group, action) {
   if (!group) return;
   const [kind, id] = group.split(':');
   if (kind === 'jot') { const j = S.jots.find(x => x.id === id); if (j) { if (action === 'snooze') j.remindAt = now() + 10 * MIN; else j.done = now(); } }
-  if (kind === 'ev' && action !== 'snooze') { const e = S.events.find(x => x.id === id); if (e) e.readied = true; }
+  if (['ev', 'wk', 'pl'].includes(kind) && action !== 'snooze') S.doneKeys[group] = now();
   if (kind === 'rt' && action !== 'snooze') { const r = S.routines.find(x => x.id === id); if (r && !S.run) startRun(r, false); }
   save(); render();
 }
@@ -199,7 +220,9 @@ const APPS = [['TODAY', 'clock', 'today'], ['JOT', 'plus', 'jot'], ['ROUTINES', 
 SCREENS.home = () => {
   const due = dueJots()[0], nx = nextStart();
   let label = 'NOW', text = 'Nothing scheduled. You’re free.';
+  const busy = busyNow();
   if (S.run) { label = 'IN PROGRESS'; text = runRoutine()?.name + ' routine'; }
+  else if (busy) { label = busyLabel(busy); text = busy.name + ' until ' + clock(busy.end); }
   else if (due) { label = 'REMINDER'; text = due.text; }
   else if (nx && nx.startBy > now()) { label = 'FREE FOR ' + dur(nx.startBy - now()); text = 'then ' + nx.label + ' at ' + clock(nx.startBy); }
   else if (nx) { label = 'NOW'; text = nx.label.charAt(0).toUpperCase() + nx.label.slice(1); }
@@ -211,21 +234,26 @@ SCREENS.home = () => {
 ACT.open = s => go(s);
 
 /* TODAY: free time shown forwards */
+const busyLabel = b => b.type === 'work' ? 'AT WORK' : b.type === 'class' ? 'IN CLASS' : 'NOW';
 SCREENS.today = (v) => {
-  const set = S.settings, nx = nextStart(), due = dueJots();
+  const set = S.settings, nx = nextStart(), due = dueJots(), busy = busyNow();
   let out = '';
+  if (busy && !(nx && nx.startBy <= now())) {
+    const after = starts().find(x => x.startBy >= busy.end - 5 * MIN && x.key !== busy.key);
+    out += win(busyLabel(busy), `<span class="h1">${esc(busy.name)}</span><span class="t">until <span class="hl">${clock(busy.end)}</span></span>${after ? `<span class="s">then ${esc(after.label)} at ${clock(after.startBy)}</span>` : '<span class="s">then you\u2019re free</span>'}`);
+  }
   if (S.run) { const r = runRoutine(); out += win('IN PROGRESS', `<span class="h1">${esc(r?.name || 'Routine')}</span><div class="btns wide">${btn('CONTINUE', 'open', 'run', 'go')}</div>`); }
   for (const j of due.slice(0, 2)) out += win('NOW', `<span class="h1">${esc(j.text)}</span><span class="s">Reminder from ${clock(j.remindAt)}</span><div class="btns">${btn('SNOOZE 10', 'snoozeJot', j.id)}${btn('DONE', 'doneJot', j.id, 'y')}</div>`);
   if (nx && nx.startBy <= now()) {
     out += win('NOW', `<span class="h1">${esc(nx.label.charAt(0).toUpperCase() + nx.label.slice(1))}</span>
-      <span class="t">${nx.kind === 'event' ? (nx.travel ? 'Leave by ' + clock(nx.leaveBy) : 'Starts ' + clock(nx.at)) + (set.showRealTime ? '' : '') : 'Be done by ' + clock(nx.at)}</span>
-      <div class="btns">${nx.kind === 'routine' ? btn('START', 'startRoutine', nx.id, 'go') : btn('DONE', 'readied', nx.id, 'y')}</div>`);
-  } else if (nx) {
+      <span class="t">${nx.kind !== 'routine' ? (nx.travel ? 'Leave by ' + clock(nx.leaveBy) : 'Starts ' + clock(nx.at)) + (set.showRealTime ? '' : '') : 'Be done by ' + clock(nx.at)}</span>
+      <div class="btns">${nx.kind === 'routine' ? btn('START', 'startRoutine', nx.id, 'go') : btn('DONE', 'readied', nx.key, 'y')}</div>`);
+  } else if (nx && !busy) {
     const free = nx.startBy - now();
     const blocks = Math.ceil(free / (10 * MIN)), shown = Math.min(12, blocks);
     out += win('YOU’RE FREE FOR', `<span class="big">${dur(free)}</span><span class="t">then ${esc(nx.label)} at <span class="hl">${clock(nx.startBy)}</span>${set.showRealTime || !set.startNotAt ? ' <span class="dim">(' + esc(nx.name) + ' ' + clock(nx.at) + ')</span>' : ''}</span>
       ${set.showFree ? `<div class="blocks" role="img" aria-label="${blocks} blocks of 10 minutes free">${Array.from({ length: shown }, (_, k) => `<i class="${k === shown - 1 && free % (10 * MIN) && free % (10 * MIN) < 5 * MIN ? 'half' : ''}"></i>`).join('')}${blocks > 12 ? `<b>+${blocks - 12}</b>` : ''}</div><span class="lab">EACH BLOCK = 10 MIN OF DOING</span>` : ''}`);
-    if (nx.kind === 'event') {
+    if (nx.kind !== 'routine' && !nx.after) {
       const total = nx.at - now(), seg = (a, b, c, l) => b > a ? `<div class="${c}" style="flex:${Math.max(1, b - a)}">${l}</div>` : '';
       const part = new Date(nx.at).getHours() < 12 ? 'MORNING' : new Date(nx.at).getHours() < 17 ? 'AFTERNOON' : 'EVENING';
       out += win('THE REST OF YOUR ' + part, `<div class="tl" role="img" aria-label="Free until ${clock(nx.startBy)}, then get ready, then go">${seg(now(), nx.startBy, 'f', 'FREE')}${seg(nx.startBy, nx.leaveBy, 'r', 'READY')}${seg(nx.leaveBy, nx.at, 'g', 'GO')}</div>
@@ -241,11 +269,12 @@ SCREENS.today = (v) => {
           : `<span class="t">Nothing on your list fits. Rest on purpose, or jot something down.</span><div class="links">${btn2('JOT SOMETHING', 'open', 'jot')}${btn2('JUST REST', 'rest')}${btn2('FOCUS 25', 'focus25')}</div>`);
       }
     }
-  } else if (!S.run && !due.length) {
+  } else if (!S.run && !due.length && !busy) {
     out += win('NOW', `<span class="h1">Nothing scheduled.</span><span class="t">Add a plan and I’ll do the timing for you.</span><div class="btns">${btn('ADD A PLAN', 'newPlan', '', 'y')}</div>`);
   }
+  out += lineup();
   out += leaveWin();
-  if (nx && nx.startBy > now()) out += `<div class="note">I’ll tell you when to ${esc(nx.label)}. You don’t have to watch the clock.</div>`;
+  if (nx && nx.startBy > now() && !busy) out += `<div class="note">I’ll tell you when to ${esc(nx.label)}. You don’t have to watch the clock.</div>`;
   return { title: '< TODAY', html: out };
 };
 const btn2 = (label, act, arg = '') => `<button class="link" data-f data-act="${act}" data-arg="${esc(arg)}">${label}</button>`;
@@ -257,7 +286,13 @@ function leaveWin() {
 ACT.toggleLeave = x => { const c = S.leave.checked; S.leave.checked = c.includes(x) ? c.filter(y => y !== x) : [...c, x]; haptic(c.includes(x) ? 'selection' : 'confirm'); save(); render(); };
 ACT.doneJot = id => { const j = S.jots.find(x => x.id === id); if (j) { j.done = now(); haptic('success'); toast('DONE. NICE.'); save(); render(); } };
 ACT.snoozeJot = id => { const j = S.jots.find(x => x.id === id); if (j) { j.remindAt = now() + 10 * MIN; toast('ASKING AGAIN AT ' + clock(j.remindAt)); save(); render(); } };
-ACT.readied = id => { const e = S.events.find(x => x.id === id); if (e) { const st = starts().find(x => x.id === id); if (st) native('done', { group: 'ev:' + id + ':' + dayKey(st.startBy) }); e.readied = true; haptic('success'); toast('ON YOUR WAY');  save(); render(); } };
+ACT.readied = key => { S.doneKeys[key] = now(); native('done', { group: key }); haptic('success'); toast('ON YOUR WAY'); save(); render(); };
+// the whole day at a glance, so nothing sneaks up on you
+function lineup() {
+  const items = dayItems(now()); if (!items.length) return '';
+  return win('TODAY\u2019S LINEUP', `<div class="list">${items.map(x => { const past = x.end <= now(), cur = x.at <= now() && now() < x.end;
+    return `<div class="li"${past ? ' style="color:#888"' : ''}><span>${cur ? icon('next') + ' ' : ''}${esc(x.name)}${x.after ? `<span class="sub">after ${esc(lower(x.after))}</span>` : ''}</span><span class="r">${clockShort(x.at)}\u2013${clockShort(x.end)}</span></div>`; }).join('')}</div>`, dayName(now()));
+}
 ACT.otherIdea = () => { top().skip = (top().skip || 0) + 1; render(); };
 ACT.rest = () => { const nx = nextStart(); S.restUntil = nx ? nx.startBy - S.settings.headsUp * MIN : now() + 30 * MIN; toast('REST ON PURPOSE'); save(); render(); };
 ACT.unrest = () => { S.restUntil = 0; save(); render(); };
@@ -339,37 +374,94 @@ ACT.saveItem = () => {
 };
 ACT.delItem = id => { S.items = S.items.filter(x => x.id !== id); save(); back(); };
 
-/* PLANS: things with a time. You tell me when; I work out when to start. */
+/* PLANS: your fixed week (work, classes), plug-in plans you switch on and off, and one-time plans.
+   You say when things start; Jot-It! works out when you need to start getting ready. */
+const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'], DAYNAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const dayList = ds => ds.length === 7 ? 'EVERY DAY' : ds.slice().sort().map(d => ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][d]).join(' ');
+const span = (a, b) => clockShort(at(a)) + '–' + clockShort(at(b));
 SCREENS.plans = () => {
-  const list = S.events.filter(e => e.at > now() - 30 * MIN).sort((a, b) => a.at - b.at);
+  const once = S.events.filter(e => e.at > now() - 30 * MIN && !e.readied).sort((a, b) => a.at - b.at), dk = dayKey();
+  const anchor = p => S.week.find(w => w.id === p.after);
   return { title: '< PLANS', html: `
-    ${win('COMING UP', list.length ? `<div class="list">${list.map(e => { const s = starts().find(x => x.id === e.id); return `<button class="li" data-f data-act="editPlan" data-arg="${e.id}"><span>${esc(e.name)}<span class="sub">${dayName(e.at)} · start by ${s ? clock(s.startBy) : '—'}</span></span><span class="r">${clock(e.at)}</span></button>`; }).join('')}</div>` : '<div class="empty">No plans yet.</div>')}
-    <div class="btns wide">${btn('ADD A PLAN', 'newPlan', '', 'go')}</div>` };
+    ${win('MY WEEK', S.week.length ? `<div class="list">${S.week.slice().sort((a, b) => a.days[0] - b.days[0] || a.start.localeCompare(b.start)).map(w => `<button class="li" data-f data-act="editWeek" data-arg="${w.id}"><span>${esc(w.name)}<span class="sub">${dayList(w.days)}</span></span><span class="r">${span(w.start, w.end)}</span></button>`).join('')}</div>` : '<div class="empty">Add work, classes, anything that repeats every week.</div>', 'REPEATS')}
+    <div class="btns wide">${btn('ADD TO MY WEEK', 'editWeek', '')}</div>
+    ${win('PLUG-IN PLANS', S.planLib.length ? `<div class="list">${S.planLib.map(p => `<div class="row" style="align-items:center;gap:8px"><button class="li" style="flex:1" data-f data-act="editPlug" data-arg="${p.id}"><span>${esc(p.name)}<span class="sub">${p.after && anchor(p) ? 'after ' + esc(lower(anchor(p).name)) : clock(at(p.time || '12:00'))} · ${p.on && p.days.length ? dayList(p.days) : 'not repeating'}${(p.plugged || []).includes(dk) ? ' · TODAY' : ''}</span></span></button><button class="tog${p.on ? ' on' : ''}" data-f data-act="togPlug" data-arg="${p.id}" aria-pressed="${!!p.on}">${p.on ? 'ON' : 'OFF'}</button></div>`).join('')}</div><span class="s">Switch one off for a week, or plug it into just today.</span>` : '<div class="empty">Things you do sometimes, like picking someone up. Plug them in when you need them.</div>')}
+    <div class="btns wide">${btn('NEW PLUG-IN', 'editPlug', '')}</div>
+    ${win('ONE-TIME', once.length ? `<div class="list">${once.map(e => `<button class="li" data-f data-act="editPlan" data-arg="${e.id}"><span>${esc(e.name)}<span class="sub">${dayName(e.at)}</span></span><span class="r">${clock(e.at)}</span></button>`).join('')}</div>` : '<div class="empty">Nothing one-off coming up.</div>')}
+    <div class="btns wide">${btn('ADD ONE-TIME PLAN', 'newPlan', '', 'go')}</div>` };
 };
+const chipRow = (k, vals, v, unit = ' MIN') => `<div class="chips">${vals.map(m => `<button class="chip${+v[k] === m ? ' on' : ''}" data-f data-act="formOpt" data-arg="${k}:${m}">${m ? m + unit : 'NONE'}</button>`).join('')}</div>`;
+const dayChips = v => `<div class="chips">${DAYS.map((l, i) => `<button class="chip${v.days.includes(i) ? ' on' : ''}" data-f data-act="formDay" data-arg="${i}" aria-label="${DAYNAMES[i]}">${l}</button>`).join('')}</div>`;
+// keep typed values when a chip re-renders the form
+const readForm = () => { const v = top(); view.querySelectorAll('[data-k]').forEach(el => { v[el.dataset.k] = el.value; }); };
+ACT.formOpt = a => { readForm(); const [k, m] = a.split(':'); top()[k] = isNaN(+m) ? m : +m; render(); };
+ACT.formDay = d => { readForm(); const v = top(); d = +d; v.days = v.days.includes(d) ? v.days.filter(x => x !== d) : [...v.days, d].sort(); render(); };
+
+/* a repeating thing in your week */
+ACT.editWeek = id => { const w = S.week.find(x => x.id === id) || { name: '', type: 'work', days: [1], start: '09:00', end: '17:00', prep: 20, travel: 15 }; go('weekEdit', { ...structuredClone(w), wid: id || '' }); };
+SCREENS.weekEdit = v => ({ title: '< MY WEEK', html: `
+  ${win(v.wid ? 'EDIT' : 'ADD TO MY WEEK', `<label class="field"><span class="lab">WHAT</span><input class="in" data-k="name" data-f value="${esc(v.name)}" placeholder="Work"></label>
+    <span class="lab">KIND</span><div class="chips">${['work', 'class', 'other'].map(t => `<button class="chip${v.type === t ? ' on' : ''}" data-f data-act="formOpt" data-arg="type:${t}">${t.toUpperCase()}</button>`).join('')}</div>
+    <span class="lab">DAYS</span>${dayChips(v)}
+    <div class="row"><label class="field" style="flex:1"><span class="lab">STARTS</span><input class="in" data-k="start" data-f type="time" value="${v.start}"></label><label class="field" style="flex:1"><span class="lab">ENDS</span><input class="in" data-k="end" data-f type="time" value="${v.end}"></label></div>
+    <span class="lab">GETTING READY TAKES</span>${chipRow('prep', [0, 10, 20, 30, 45], v)}
+    <span class="lab">TRAVEL</span>${chipRow('travel', [0, 10, 15, 20, 30, 45], v)}
+    <div class="btns wide">${v.wid ? btn('DELETE', 'delWeek', v.wid) : ''}${btn('SAVE', 'saveWeek', '', 'go')}</div>`)}` });
+ACT.saveWeek = () => {
+  readForm(); const v = top();
+  if (!v.name.trim() || !v.days.length || !v.start || !v.end) { toast('NAME, DAYS + TIMES, PLEASE'); return; }
+  const data = { name: v.name.trim(), type: v.type, days: v.days, start: v.start, end: v.end, prep: +v.prep || 0, travel: +v.travel || 0 };
+  const w = S.week.find(x => x.id === v.wid); if (w) Object.assign(w, data); else S.week.push({ id: uid(), ...data });
+  haptic('success'); toast('SAVED'); save(); back();
+};
+ACT.delWeek = id => { S.week = S.week.filter(x => x.id !== id); S.planLib.forEach(p => { if (p.after === id) p.after = ''; }); save(); back(); };
+
+/* plug-in plans */
+ACT.editPlug = id => { const p = S.planLib.find(x => x.id === id) || { name: '', after: '', time: '19:00', days: [], on: true, travel: 15, prep: 0, mins: 30 }; go('plugEdit', { ...structuredClone(p), pid: id || '' }); };
+SCREENS.plugEdit = v => {
+  const opts = S.week.map(w => [w.id, 'AFTER ' + w.name.toUpperCase() + ' (' + dayList(w.days) + ')']);
+  return { title: '< PLUG-IN', html: `
+  ${win(v.pid ? 'EDIT PLUG-IN' : 'NEW PLUG-IN', `<label class="field"><span class="lab">WHAT</span><input class="in" data-k="name" data-f value="${esc(v.name)}" placeholder="Pick up my girl"></label>
+    <span class="lab">WHEN</span><div class="chips"><button class="chip${!v.after ? ' on' : ''}" data-f data-act="formOpt" data-arg="after:">AT A TIME</button>${opts.map(([id, l]) => `<button class="chip${v.after === id ? ' on' : ''}" data-f data-act="formOpt" data-arg="after:${id}">${esc(l)}</button>`).join('')}</div>
+    ${v.after ? '<span class="s">You leave right when that ends.</span>' : `<label class="field"><span class="lab">TIME</span><input class="in" data-k="time" data-f type="time" value="${v.time || '12:00'}"></label><span class="lab">GETTING READY TAKES</span>${chipRow('prep', [0, 10, 20, 30], v)}`}
+    <span class="lab">TRAVEL</span>${chipRow('travel', [0, 10, 15, 20, 30, 45], v)}
+    <span class="lab">REPEAT ON</span>${dayChips(v)}
+    <div class="btns wide">${v.pid ? btn('DELETE', 'delPlug', v.pid) : ''}${v.pid ? btn('PLUG INTO TODAY', 'plugToday', v.pid, 'y') : ''}${btn('SAVE', 'savePlug', '', 'go')}</div>`)}` };
+};
+ACT.savePlug = () => {
+  readForm(); const v = top();
+  if (!v.name.trim()) { toast('NAME IT, PLEASE'); return; }
+  const data = { name: v.name.trim(), after: v.after || '', time: v.time || '12:00', days: v.days, on: v.on !== false, travel: +v.travel || 0, prep: +v.prep || 0, mins: +v.mins || 30 };
+  const p = S.planLib.find(x => x.id === v.pid); if (p) Object.assign(p, data); else S.planLib.push({ id: uid(), plugged: [], ...data });
+  haptic('success'); toast('SAVED'); save(); back();
+};
+ACT.togPlug = id => { const p = S.planLib.find(x => x.id === id); if (p) { p.on = !p.on; haptic('confirm'); save(); render(); } };
+ACT.plugToday = id => { const p = S.planLib.find(x => x.id === id); if (p) { const dk = dayKey(); p.plugged = [...new Set([...(p.plugged || []).slice(-30), dk])]; haptic('success'); toast('PLUGGED INTO TODAY'); save(); back(); } };
+ACT.delPlug = id => { S.planLib = S.planLib.filter(x => x.id !== id); save(); back(); };
+
+/* one-time plans */
 ACT.newPlan = () => go('planEdit', {});
 ACT.editPlan = id => go('planEdit', { id });
 const localInput = t => { const d = new Date(t - new Date(t).getTimezoneOffset() * MIN); return d.toISOString().slice(0, 16); };
 SCREENS.planEdit = (v) => {
   const e = S.events.find(x => x.id === v.id) || { name: '', at: Math.ceil((now() + 2 * 36e5) / (15 * MIN)) * 15 * MIN, prep: 20, travel: 15 };
   v.prep ??= e.prep; v.travel ??= e.travel;
-  const opt = (k, vals) => `<div class="chips">${vals.map(m => `<button class="chip${+v[k] === m ? ' on' : ''}" data-f data-act="planOpt" data-arg="${k}:${m}">${m ? m + ' MIN' : 'NONE'}</button>`).join('')}</div>`;
-  return { title: '< PLANS', html: `
-    ${win(v.id ? 'EDIT PLAN' : 'NEW PLAN', `<label class="field"><span class="lab">WHAT</span><input class="in" id="plName" data-f value="${esc(v.name ?? e.name)}" placeholder="Class"></label>
-      <label class="field"><span class="lab">WHEN IT STARTS</span><input class="in" id="plAt" data-f type="datetime-local" value="${v.at ?? localInput(e.at)}"></label>
-      <span class="lab">GETTING READY TAKES</span>${opt('prep', [0, 10, 20, 30, 45])}
-      <span class="lab">TRAVEL</span>${opt('travel', [0, 10, 15, 30, 45])}
+  return { title: '< ONE-TIME PLAN', html: `
+    ${win(v.id ? 'EDIT PLAN' : 'NEW PLAN', `<label class="field"><span class="lab">WHAT</span><input class="in" id="plName" data-k="name" data-f value="${esc(v.name ?? e.name)}" placeholder="Dentist"></label>
+      <label class="field"><span class="lab">WHEN IT STARTS</span><input class="in" id="plAt" data-k="atText" data-f type="datetime-local" value="${v.atText ?? localInput(e.at)}"></label>
+      <span class="lab">GETTING READY TAKES</span>${chipRow('prep', [0, 10, 20, 30, 45], v)}
+      <span class="lab">TRAVEL</span>${chipRow('travel', [0, 10, 15, 30, 45], v)}
       <div class="btns wide">${v.id ? btn('DELETE', 'delPlan', v.id) : ''}${btn('SAVE', 'savePlan', '', 'go')}</div>`)}
     <div class="note">I’ll tell you when to start. You won’t need to watch the clock.</div>` };
 };
-ACT.planOpt = a => { const v = top(); v.name = document.getElementById('plName').value; v.at = document.getElementById('plAt').value; const [k, m] = a.split(':'); v[k] = +m; render(); };
 ACT.savePlan = () => {
-  const v = top(), name = document.getElementById('plName').value.trim(), t = new Date(document.getElementById('plAt').value).getTime();
+  readForm(); const v = top(), name = (v.name || '').trim(), t = new Date(v.atText || document.getElementById('plAt').value).getTime();
   if (!name || !t) { toast('NAME + TIME, PLEASE'); return; }
   const e = S.events.find(x => x.id === v.id);
   const data = { name, at: t, prep: +v.prep || 0, travel: +v.travel || 0, readied: false };
   if (e) Object.assign(e, data); else S.events.push({ id: uid(), ...data });
-  const s = starts().find(x => x.name === name && Math.abs(x.at - t) < 1000);
-  haptic('success'); toast(s ? 'START AT ' + clock(s.startBy) : 'SAVED'); save(); back();
+  const st = starts().find(x => x.name === name && Math.abs(x.at - t) < 1000);
+  haptic('success'); toast(st ? 'START AT ' + clock(st.startBy) : 'SAVED'); save(); back();
 };
 ACT.delPlan = id => { S.events = S.events.filter(x => x.id !== id); save(); back(); };
 
@@ -382,7 +474,7 @@ const TEMPLATES = {
   BLANK: { name: 'My routine', time: '09:00', doneBy: '', steps: [['First step', 5]] }
 };
 SCREENS.routines = () => ({ title: '< ROUTINES', html: `
-  ${win('YOUR ROUTINES', S.routines.length ? `<div class="list">${S.routines.map(r => `<button class="li" data-f data-act="openRoutine" data-arg="${r.id}"><span>${esc(r.name)}<span class="sub">${clock(at(routineTime(r)))} · ${routineMins(r)} min${ranToday(r) ? ' · done today' : ''}${suggestionsFor(r).length ? ' · NEW TIP' : ''}</span></span><span class="r">${icon('next')}</span></button>`).join('')}</div>` : '<div class="empty">None yet. Start with a template, it takes 30 seconds.</div>')}
+  ${win('YOUR ROUTINES', S.routines.length ? `<div class="list">${S.routines.map(r => `<button class="li" data-f data-act="openRoutine" data-arg="${r.id}"><span>${esc(r.name)}<span class="sub">${clock(at(routineTime(r)))}${r.at ? Object.entries(r.at).map(([d, t]) => ' · ' + ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][d] + ' ' + clockShort(at(t))).join('') : ''} · ${routineMins(r)} min${ranToday(r) ? ' · done today' : ''}${suggestionsFor(r).length ? ' · NEW TIP' : ''}</span></span><span class="r">${icon('next')}</span></button>`).join('')}</div>` : '<div class="empty">None yet. Start with a template, it takes 30 seconds.</div>')}
   <div class="btns wide">${btn('NEW ROUTINE', 'newRoutine', '', 'go')}</div>` });
 ACT.newRoutine = () => go('routineEdit', { tpl: 'MORNING' });
 ACT.openRoutine = id => go('routine', { id });
@@ -622,7 +714,33 @@ const clockEl = document.getElementById('clock');
 const tickClock = () => { clockEl.textContent = clock(now()); };
 setInterval(tickClock, 15000); tickClock();
 
+/* first run: your week, the Monday pick-up and two starter routines. Only fills what's empty. */
+function seed() {
+  if (S.seeded) return;
+  const w = (name, type, days, start, end, prep = 20, travel = 15) => ({ id: uid(), name, type, days, start, end, prep, travel });
+  if (!S.week.length) {
+    const workMWF = w('Work', 'work', [1, 3, 5], '14:30', '19:00');
+    S.week.push(
+      w('Class', 'class', [1], '10:00', '13:00'),
+      workMWF,
+      w('Work', 'work', [2], '09:00', '16:30'),
+      w('Painting class', 'class', [2], '17:20', '21:00', 0, 20),   // straight from work
+      w('Class', 'class', [3], '08:00', '13:00'),
+      w('Work', 'work', [4, 6], '09:00', '18:00'),
+      w('Class', 'class', [5], '12:00', '13:00'));
+    if (!S.planLib.length) S.planLib.push({ id: uid(), name: 'Pick up my girl', after: workMWF.id, time: '19:00', days: [1], on: true, plugged: [], travel: 15, prep: 0, mins: 30 });
+  }
+  const has = n => S.routines.some(r => r.name.toLowerCase() === n.toLowerCase());
+  if (!has('Morning')) S.routines.push({ id: uid(), created: now(), name: 'Morning', time: '08:00', at: { 3: '06:30' }, doneBy: '', days: [0, 1, 2, 3, 4, 5, 6],
+    steps: [['Water', 2], ['Shower', 10], ['Brush teeth', 3], ['Get dressed', 6], ['Breakfast', 12], ['Pack bag', 4]].map(([name, mins]) => ({ name, mins })), shift: null });
+  if (!has('Night')) S.routines.push({ id: uid(), created: now(), name: 'Night', time: '23:30', at: { 2: '22:30' }, doneBy: '', days: [0, 1, 2, 3, 4, 5, 6],
+    steps: [['Phone on charger', 1], ['Clothes + bag for tomorrow', 5], ['Brush teeth', 3], ['Lights out', 1]].map(([name, mins]) => ({ name, mins })), shift: null });
+  S.seeded = 'week-1';
+  save();
+}
+
 /* start */
+seed();
 applyLook();
 render(true);
 if (NATIVE) {

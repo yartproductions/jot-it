@@ -18,6 +18,7 @@ with sync_playwright() as p:
     b = p.chromium.launch(executable_path=os.environ.get('CHROME', '/usr/bin/google-chrome'), args=['--no-sandbox'])
     ctx = b.new_context(viewport={'width': 390, 'height': 844}); ctx.route('https://fonts.*/**', lambda r: r.abort())
     ctx.add_init_script(FAKE)
+    ctx.add_init_script("if(!localStorage.getItem('jotit.v1'))localStorage.setItem('jotit.v1',JSON.stringify({seeded:'test'}))")
     pg = ctx.new_page(); pg.on('pageerror', lambda e: errors.append(str(e)))
     pg.goto(url); pg.wait_for_timeout(500)
     ops = lambda: [c['op'] for c in pg.evaluate('__calls')]
@@ -36,8 +37,8 @@ with sync_playwright() as p:
     check('Done from a notification marks the jot done', pg.evaluate("!!jotitDebug.S.jots[0].done"))
     sch2 = [c for c in pg.evaluate('__calls') if c['op'] == 'schedule'][-1]['items']
     check('…and its reminders are dropped', not any(i['group'] == 'jot:j1' for i in sch2))
-    pg.evaluate("window.jotitAction('ev:e1:x','done')"); pg.wait_for_timeout(500)
-    check('Done on a plan reminder marks you as on your way', pg.evaluate("jotitDebug.S.events[0].readied===true"))
+    key = pg.evaluate("jotitDebug.starts().find(x=>x.id==='e1').key"); pg.evaluate(f"window.jotitAction('{key}','done')"); pg.wait_for_timeout(500)
+    check('Done on a plan reminder marks you as on your way', pg.evaluate(f"!!jotitDebug.S.doneKeys['{key}'] && !jotitDebug.starts().some(x=>x.id==='e1')"))
     pg.click('#pad'); pg.wait_for_timeout(100)
     check('trackpad clicks reach the haptics engine', 'haptic' in ops())
     check('no page errors', not errors, errors)
