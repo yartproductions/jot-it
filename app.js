@@ -208,10 +208,13 @@ SCREENS.today = (v) => {
       <div class="btns">${nx.kind === 'routine' ? btn('START', 'startRoutine', nx.id, 'go') : btn('DONE', 'readied', nx.id, 'y')}</div>`);
   } else if (nx) {
     const free = nx.startBy - now();
-    out += win('YOU’RE FREE FOR', `<span class="big">${dur(free)}</span><span class="t">then ${esc(nx.label)} at <span class="hl">${clock(nx.startBy)}</span>${set.showRealTime || !set.startNotAt ? ' <span class="dim">(' + esc(nx.name) + ' ' + clock(nx.at) + ')</span>' : ''}</span>`);
+    const blocks = Math.ceil(free / (10 * MIN)), shown = Math.min(12, blocks);
+    out += win('YOU’RE FREE FOR', `<span class="big">${dur(free)}</span><span class="t">then ${esc(nx.label)} at <span class="hl">${clock(nx.startBy)}</span>${set.showRealTime || !set.startNotAt ? ' <span class="dim">(' + esc(nx.name) + ' ' + clock(nx.at) + ')</span>' : ''}</span>
+      ${set.showFree ? `<div class="blocks" role="img" aria-label="${blocks} blocks of 10 minutes free">${Array.from({ length: shown }, (_, k) => `<i class="${k === shown - 1 && free % (10 * MIN) && free % (10 * MIN) < 5 * MIN ? 'half' : ''}"></i>`).join('')}${blocks > 12 ? `<b>+${blocks - 12}</b>` : ''}</div><span class="lab">EACH BLOCK = 10 MIN OF DOING</span>` : ''}`);
     if (nx.kind === 'event') {
       const total = nx.at - now(), seg = (a, b, c, l) => b > a ? `<div class="${c}" style="flex:${Math.max(1, b - a)}">${l}</div>` : '';
-      out += win('THE REST OF YOUR TIME', `<div class="tl" role="img" aria-label="Free until ${clock(nx.startBy)}, then get ready, then go">${seg(now(), nx.startBy, 'f', 'FREE')}${seg(nx.startBy, nx.leaveBy, 'r', 'READY')}${seg(nx.leaveBy, nx.at, 'g', 'GO')}</div>
+      const part = new Date(nx.at).getHours() < 12 ? 'MORNING' : new Date(nx.at).getHours() < 17 ? 'AFTERNOON' : 'EVENING';
+      out += win('THE REST OF YOUR ' + part, `<div class="tl" role="img" aria-label="Free until ${clock(nx.startBy)}, then get ready, then go">${seg(now(), nx.startBy, 'f', 'FREE')}${seg(nx.startBy, nx.leaveBy, 'r', 'READY')}${seg(nx.leaveBy, nx.at, 'g', 'GO')}</div>
         <div class="row s"><span>now</span><span>${clockShort(nx.startBy)}</span>${nx.leaveBy < nx.at ? `<span>${clockShort(nx.leaveBy)}</span>` : ''}<span>${esc(nx.name.toLowerCase())}${set.showRealTime || !set.startNotAt ? ' ' + clockShort(nx.at) : ''}</span></div>`);
       void total;
     }
@@ -228,6 +231,7 @@ SCREENS.today = (v) => {
     out += win('NOW', `<span class="h1">Nothing scheduled.</span><span class="t">Add a plan and I’ll do the timing for you.</span><div class="btns">${btn('ADD A PLAN', 'newPlan', '', 'y')}</div>`);
   }
   out += leaveWin();
+  if (nx && nx.startBy > now()) out += `<div class="note">I’ll tell you when to ${esc(nx.label)}. You don’t have to watch the clock.</div>`;
   return { title: '◀ TODAY', html: out };
 };
 const btn2 = (label, act, arg = '') => `<button class="link" data-f data-act="${act}" data-arg="${esc(arg)}">${label}</button>`;

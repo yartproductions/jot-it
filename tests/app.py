@@ -41,7 +41,7 @@ with sync_playwright() as p:
     shot('jot')
     home(); act('open', 'today'); pg.wait_for_timeout(150)
     t = pg.inner_text('#view')
-    check('Today shows free time forwards', "FREE FOR" in t and 'then start getting ready at' in t, t[:200])
+    check('Today shows free time forwards', "FREE FOR" in t and 'then start getting ready at' in t and pg.locator('.blocks i').count() >= 6 and 'EACH BLOCK = 10 MIN' in t and "You don’t have to watch the clock" in t, t[:300])
     check('Today suggests a jot that fits', 'Reply to advisor' in t and 'START IT NOW' in t)
     check('the real event time is hidden by default', 'Class' not in t.split('THE REST')[0], t[:200])
     shot('today')

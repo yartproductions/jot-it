@@ -80,6 +80,11 @@ textarea.in{min-height:92px;resize:none;background:repeating-linear-gradient(#ff
 .tl>div{display:flex;align-items:center;justify-content:center;font:9px var(--px);box-shadow:inset 0 0 0 2px #000;min-width:0;overflow:hidden;white-space:nowrap}
 .tl .f{background:#fff}.tl .r{background:var(--accent)}.tl .g{background:#000;color:#fff}
 
+/* free time in 10-minute blocks */
+.blocks{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.blocks i{width:18px;height:18px;background:var(--accent);box-shadow:inset 0 0 0 2px #000}
+.blocks i.half{background:linear-gradient(90deg,var(--accent) 50%,#fff 50%)}
+.blocks b{font:10px var(--px);font-weight:400;margin-left:2px}
 /* pie timer */
 .pie{width:150px;height:150px;border-radius:50%;box-shadow:0 0 0 3px #000;display:flex;align-items:center;justify-content:center;align-self:center}
 .pie>div{width:98px;height:98px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px #000;display:flex;flex-direction:column;align-items:center;justify-content:center}
