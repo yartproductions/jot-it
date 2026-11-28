@@ -13,6 +13,7 @@ targets:
       - path: JotItApp.swift
       - path: JotItWebView.swift
       - path: JotItReminders.swift
+      - path: JotItCanvas.swift
       - path: Assets.xcassets
     settings:
       base:

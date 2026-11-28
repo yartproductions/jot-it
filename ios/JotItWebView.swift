@@ -14,6 +14,7 @@ struct JotItWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let controller = WKUserContentController()
         controller.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "jotitNotify")
+        controller.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "jotitCanvas")
         controller.add(context.coordinator, name: "jotitHaptics")
         let config = WKWebViewConfiguration()
         config.userContentController = controller
@@ -67,6 +68,7 @@ struct JotItWebView: UIViewRepresentable {
             guard isTrusted(message), let body = message.body as? [String: Any], let op = body["op"] as? String else {
                 replyHandler(nil, "not allowed"); return
             }
+            if message.name == "jotitCanvas" { canvas(op, body, replyHandler); return }
             let r = JotItReminders.shared
             switch op {
             case "permission": r.requestPermission { ok in replyHandler(["granted": ok], nil) }
@@ -75,6 +77,23 @@ struct JotItWebView: UIViewRepresentable {
             case "drain": replyHandler(["actions": r.drain()], nil)
             case "test": r.test(); replyHandler(["ok": true], nil)
             default: replyHandler(nil, "unknown op")
+            }
+        }
+
+        // Canvas: connect with a native prompt (token goes to the Keychain), fetch what's due, open an item
+        private func canvas(_ op: String, _ body: [String: Any], _ reply: @escaping (Any?, String?) -> Void) {
+            let c = JotItCanvas.shared
+            switch op {
+            case "status": reply(["connected": c.connected, "base": c.baseURL ?? ""], nil)
+            case "connect":
+                let presenter = webView?.window?.rootViewController.map { vc -> UIViewController in var top = vc; while let p = top.presentedViewController { top = p }; return top }
+                c.connect(from: presenter) { ok, err in reply(["connected": ok, "error": err ?? ""], nil) }
+            case "fetch": c.fetch { items, err in reply(["items": items ?? [], "error": err ?? ""], nil) }
+            case "disconnect": c.disconnect(); reply(["connected": false], nil)
+            case "open":
+                if let s = body["url"] as? String, let u = URL(string: s), u.scheme == "https" { UIApplication.shared.open(u) }
+                reply(["ok": true], nil)
+            default: reply(nil, "unknown op")
             }
         }
 

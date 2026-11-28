@@ -7,7 +7,7 @@
 /* ---------------- storage ---------------- */
 const KEY = 'jotit.v1';
 const DEFAULTS = {
-  jots: [], items: [], events: [], routines: [], runs: [], week: [], planLib: [], doneKeys: {}, seeded: '',
+  jots: [], items: [], events: [], routines: [], runs: [], week: [], planLib: [], doneKeys: {}, seeded: '', canvas: { connected: false, items: [], fetched: 0, done: [] },
   leave: { list: ['Keys', 'Wallet', 'Charger', 'ID card', 'Headphones'], day: '', checked: [] },
   dismissed: [], restUntil: 0, run: null, focus: null, notifyAsked: false,
   settings: { startNotAt: true, showFree: true, suggestGaps: true, waitingCheck: true, showRealTime: false,
@@ -52,6 +52,7 @@ const inQuiet = t => {
 /* ---------------- native bridge ---------------- */
 const MH = window.webkit?.messageHandlers;
 const NATIVE = !!MH?.jotitNotify;
+const canvasCall = (op, body = {}) => { try { return Promise.resolve(MH.jotitCanvas.postMessage({ op, ...body })); } catch (e) { return Promise.resolve(null); } };
 const native = (op, body = {}) => { try { return Promise.resolve(MH.jotitNotify.postMessage({ op, ...body })); } catch (e) { return Promise.resolve(null); } };
 function haptic(kind = 'selection') {
   if (!S.settings.haptics) return;
@@ -124,10 +125,13 @@ function starts(from = now()) {
   return out.sort((a, b) => a.startBy - b.startBy);
 }
 const nextStart = () => starts().find(s => s.startBy > now() - 15 * MIN) || null;
+const dueSoon = (days = 7) => (S.canvas.items || []).filter(i => !i.submitted && !S.canvas.done.includes(i.id) && i.due > now() - 2 * 864e5 && i.due < now() + days * 864e5).sort((a, b) => a.due - b.due);
+const dueText = t => { const d = Math.floor((at('00:00', t) - at('00:00')) / 864e5); return (d < 0 ? 'was due ' : d === 0 ? 'due today ' : d === 1 ? 'due tomorrow ' : 'due ' + dayName(t) + ' ') + clockShort(t); };
 const dueJots = () => S.jots.filter(j => !j.done && j.remindAt && j.remindAt <= now()).sort((a, b) => a.remindAt - b.remindAt);
 const openTodos = () => S.jots.filter(j => !j.done && j.kind !== 'idea');
 function suggestion(freeMs, skip = 0) {
-  const fits = openTodos().filter(j => (+j.est || 15) * MIN <= freeMs - 5 * MIN).sort((a, b) => (a.remindAt || a.created) - (b.remindAt || b.created));
+  const work = dueSoon(4).filter(i => 30 * MIN <= freeMs - 5 * MIN).map(i => ({ id: 'cv:' + i.id, text: 'Work on ' + i.title, est: 30, remindAt: i.due, cv: i }));
+  const fits = [...work, ...openTodos().filter(j => (+j.est || 15) * MIN <= freeMs - 5 * MIN).sort((a, b) => (a.remindAt || a.created) - (b.remindAt || b.created))];
   return fits.length ? fits[skip % fits.length] : null;
 }
 
@@ -152,6 +156,11 @@ function buildSchedule() {
     if (j.done || !j.remindAt) continue;
     const base = { id: 'jot:' + j.id + ':0', group: 'jot:' + j.id, at: j.remindAt, title: j.text.slice(0, 60), body: 'From your jots. Done, or snooze?', actions: true, soft: true, again: 'Still on your list: tap Done or Snooze.' };
     add(base); repeats(base, 2);
+  }
+  for (const i of dueSoon(3)) {
+    const g = 'cv:' + i.id, course = i.course ? i.course + ' · ' : '';
+    add({ id: g + ':d', group: g, at: i.due - 24 * 36e5, title: 'Due tomorrow: ' + i.title.slice(0, 50), body: course + 'Due ' + clock(i.due) + '. Plug it into some free time today?', actions: true });
+    add({ id: g + ':3', group: g, at: i.due - 3 * 36e5, title: 'Due in 3 hours: ' + i.title.slice(0, 50), body: course + 'Due ' + clock(i.due) + '.', actions: true, firm: true });
   }
   // "Still waiting?" check-ins during free time before the next start
   const nx = nextStart();
@@ -179,6 +188,7 @@ function syncReminders() {
 function applyAction(group, action) {
   if (!group) return;
   const [kind, id] = group.split(':');
+  if (kind === 'cv' && action !== 'snooze') { if (!S.canvas.done.includes(id)) S.canvas.done.push(id); }
   if (kind === 'jot') { const j = S.jots.find(x => x.id === id); if (j) { if (action === 'snooze') j.remindAt = now() + 10 * MIN; else j.done = now(); } }
   if (['ev', 'wk', 'pl'].includes(kind) && action !== 'snooze') S.doneKeys[group] = now();
   if (kind === 'rt' && action !== 'snooze') { const r = S.routines.find(x => x.id === id); if (r && !S.run) startRun(r, false); }
@@ -273,6 +283,8 @@ SCREENS.today = (v) => {
     out += win('NOW', `<span class="h1">Nothing scheduled.</span><span class="t">Add a plan and I’ll do the timing for you.</span><div class="btns">${btn('ADD A PLAN', 'newPlan', '', 'y')}</div>`);
   }
   out += lineup();
+  const due7 = dueSoon();
+  if (due7.length) out += win('DUE SOON', `<div class="list">${due7.slice(0, 5).map(i => `<button class="li" data-f data-act="openDue" data-arg="${esc(i.id)}"><span>${esc(i.title)}<span class="sub">${esc(i.course)}${i.missing ? ' · MISSING' : ''}</span></span><span class="r">${dueText(i.due)}</span></button>`).join('')}</div>`, due7.length > 5 ? '+' + (due7.length - 5) : 'CANVAS');
   out += leaveWin();
   if (nx && nx.startBy > now() && !busy) out += `<div class="note">I’ll tell you when to ${esc(nx.label)}. You don’t have to watch the clock.</div>`;
   return { title: '< TODAY', html: out };
@@ -296,8 +308,21 @@ function lineup() {
 ACT.otherIdea = () => { top().skip = (top().skip || 0) + 1; render(); };
 ACT.rest = () => { const nx = nextStart(); S.restUntil = nx ? nx.startBy - S.settings.headsUp * MIN : now() + 30 * MIN; toast('REST ON PURPOSE'); save(); render(); };
 ACT.unrest = () => { S.restUntil = 0; save(); render(); };
-ACT.startFocus = id => { const j = S.jots.find(x => x.id === id); S.focus = { jid: id, start: now(), mins: +j?.est || 15, text: j?.text || 'Focus' }; save(); go('focus'); };
+ACT.startFocus = id => {
+  if (String(id).startsWith('cv:')) { const i = S.canvas.items.find(x => 'cv:' + x.id === id); S.focus = { start: now(), mins: 30, text: 'Work on ' + (i?.title || 'it'), url: i?.url }; save(); go('focus'); return; }
+  const j = S.jots.find(x => x.id === id); S.focus = { jid: id, start: now(), mins: +j?.est || 15, text: j?.text || 'Focus' }; save(); go('focus'); };
 ACT.focus25 = () => { S.focus = { start: now(), mins: 25, text: 'Focus block' }; save(); go('focus'); };
+
+ACT.openDue = id => go('due', { id });
+SCREENS.due = v => {
+  const i = S.canvas.items.find(x => x.id === v.id); if (!i) return { title: '< DUE', html: '<div class="empty">Gone.</div>' };
+  return { title: '< DUE', html: `
+    ${win(esc(i.course || 'CANVAS'), `<span class="h1">${esc(i.title)}</span><span class="t">${dueText(i.due)}${i.missing ? ' · <span class="hl">MISSING</span>' : ''}</span>`)}
+    <div class="btns wide">${btn('WORK ON IT 30', 'startFocus', 'cv:' + i.id, 'go')}</div>
+    <div class="btns wide">${i.url ? btn('OPEN IN CANVAS', 'openCanvas', i.url) : ''}${btn('I DID IT', 'cvDone', i.id, 'y')}</div>` };
+};
+ACT.openCanvas = u => canvasCall('open', { url: u });
+ACT.cvDone = id => { if (!S.canvas.done.includes(id)) S.canvas.done.push(id); native('done', { group: 'cv:' + id }); haptic('success'); toast('NICE. CROSSED OFF.'); save(); back(); };
 
 /* FOCUS: one thing, a timer, nothing else */
 SCREENS.focus = () => {
@@ -599,6 +624,9 @@ SCREENS.settings = () => {
     ${win('INSTEAD OF', `<span class="t strike">Class at 3:00 PM</span><span class="lab">JOT-IT! SAYS</span><span class="t">Free until 2:15. Then get ready. I’ll ping you.</span>`)}
     ${win('HOW I SHOW TIME', [tog('startNotAt', 'Say when to START, not when it is'), tog('showFree', 'Show free time left, not a countdown'), tog('suggestGaps', 'Suggest one thing for gaps over 15 min'), tog('waitingCheck', 'Check in if I’ve been "just waiting" for 20 min'), tog('showRealTime', 'Show the real event time too')].join(''))}
     ${win('REMINDERS', [cyc('buffer', 'Buffer before anything'), cyc('headsUp', 'Heads-up before'), cyc('nudgeEvery', 'Ask again every'), tog('quiet', 'Quiet hours 11:30p–7a (gentle ones wait)'), tog('haptics', 'Haptic clicks')].join('') + `<div class="btns">${btn(NATIVE ? 'SEND A TEST' : 'NEEDS THE IPHONE APP', 'testNotify')}</div>`)}
+    ${win('CANVAS', !MH?.jotitCanvas ? '<span class="t">Connect Canvas from the iPhone app to see what\u2019s due.</span>'
+      : S.canvas.connected ? `<span class="t">Connected. ${S.canvas.items.length} items${S.canvas.fetched ? ' · synced ' + ago(S.canvas.fetched) : ''}.</span><div class="btns">${btn('DISCONNECT', 'cvDisconnect')}${btn('SYNC NOW', 'cvSync', '', 'y')}</div>`
+      : `<span class="t">See what\u2019s due, get reminded the day before, and get assignments suggested when they fit your free time.</span><span class="s">Your token stays in the iPhone Keychain.</span><div class="btns">${btn('CONNECT CANVAS', 'cvConnect', '', 'go')}</div>`)}
     ${win('BEFORE YOU LEAVE LIST', `<textarea class="in" id="leaveList" data-f aria-label="Before you leave list, one per line">${esc(S.leave.list.join('\n'))}</textarea><div class="btns">${btn('SAVE LIST', 'saveLeave')}</div>`)}
     ${win('LOOK', `<span class="lab">SCREEN</span><div class="chips">${['#b4b4b4', '#9fb0d8', '#c7b0dc', '#b7cfa6'].map(c => `<button class="chip${s.ink === c ? ' on' : ''}" data-f data-act="ink" data-arg="${c}" style="box-shadow:inset 0 0 0 2px #000,inset 0 0 0 8px ${c}" aria-label="Screen tint ${c}">${s.ink === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>
       <span class="lab">HIGHLIGHT</span><div class="chips">${['#ffd23f', '#7fe0c4', '#ff9f80', '#9fc4ff'].map(c => `<button class="chip${s.accent === c ? ' on' : ''}" data-f data-act="accent" data-arg="${c}" style="background:${c};color:#000" aria-label="Highlight ${c}">${s.accent === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>`)}
@@ -611,6 +639,19 @@ ACT.ink = c => { S.settings.ink = c; applyLook(); save(); render(); };
 ACT.accent = c => { S.settings.accent = c; applyLook(); save(); render(); };
 ACT.saveLeave = () => { S.leave.list = document.getElementById('leaveList').value.split('\n').map(x => x.trim()).filter(Boolean).slice(0, 12); S.leave.checked = S.leave.checked.filter(x => S.leave.list.includes(x)); toast('SAVED'); save(); render(); };
 ACT.testNotify = () => { if (!NATIVE) { toast('REMINDERS NEED THE IPHONE APP'); return; } native('test'); toast('TEST IN 5 SECONDS'); };
+ACT.cvConnect = () => canvasCall('connect').then(r => { if (r?.connected) { S.canvas.connected = true; toast('CANVAS CONNECTED'); syncCanvas(); } else if (r?.error) toast(r.error.toUpperCase().slice(0, 40)); save(); render(); });
+ACT.cvSync = () => { toast('SYNCING…'); syncCanvas(true); };
+ACT.cvDisconnect = () => canvasCall('disconnect').then(() => { S.canvas = { connected: false, items: [], fetched: 0, done: [] }; save(); render(); });
+function syncCanvas(loud) {
+  if (!MH?.jotitCanvas) return;
+  canvasCall('fetch').then(r => {
+    if (!r) return;
+    if (r.error) { if (r.error === 'not connected') S.canvas.connected = false; if (loud) toast(r.error.toUpperCase().slice(0, 40)); save(); render(); return; }
+    S.canvas.items = r.items || []; S.canvas.fetched = now(); S.canvas.connected = true;
+    const live = new Set(S.canvas.items.map(i => i.id)); S.canvas.done = S.canvas.done.filter(x => live.has(x));
+    if (loud) toast('SYNCED ' + S.canvas.items.length); save(); render();
+  });
+}
 function applyLook() { document.documentElement.style.setProperty('--ink', S.settings.ink); document.documentElement.style.setProperty('--accent', S.settings.accent); }
 
 /* ---------------- render + focus ---------------- */
@@ -746,8 +787,9 @@ render(true);
 if (NATIVE) {
   native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); });
   if (!S.notifyAsked) { S.notifyAsked = true; native('permission'); }
+  canvasCall('status').then(r => { if (r?.connected) { S.canvas.connected = true; syncCanvas(); } });
   syncReminders();
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); if (NATIVE) native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); }); syncReminders(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (S.canvas.connected && now() - S.canvas.fetched > 30 * MIN) syncCanvas(); render(); if (NATIVE) native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); }); syncReminders(); } });
 window.jotitDebug = { S, buildSchedule, starts, nextStart, routineTime, suggestionsFor, go, render, save };
 })();
