@@ -12,7 +12,7 @@ const DEFAULTS = {
   dismissed: [], restUntil: 0, run: null, focus: null, notifyAsked: false,
   settings: { startNotAt: true, showFree: true, suggestGaps: true, waitingCheck: true, showRealTime: false,
     buffer: 10, headsUp: 10, nudgeEvery: 3, quiet: true, quietStart: '23:30', quietEnd: '07:00',
-    ink: '#b4b4b4', accent: '#ffd23f', haptics: true, brain: 'auto', shake: true, calm: true, travelMode: 'drive' }
+    ink: '#b4b4b4', accent: '#ffd23f', haptics: true, brain: 'auto', shake: true, calm: true, noClock: false, travelMode: 'drive' }
 };
 const load = () => {
   try {
@@ -306,12 +306,12 @@ function feedHTML() {
   const rows = dayFeed(), set = S.settings;
   const verb = x => x.kind === 'routine' ? 'START' : x.after || (!x.prep && x.travel) ? 'HEAD OUT' : x.prep ? 'GET READY' : 'START';
   return rows.map(rw => {
-    if (rw.type === 'busy') return `<button class="feed now busy" data-f data-act="open" data-arg="today"><span class="ft">NOW</span><span class="fb"><span class="fl">${esc(rw.label)}</span><span class="fh">${esc(rw.name)}</span><span class="fs">until ${clock(rw.to)} · ${dur(rw.to - now())} left</span>${blockRow(rw.to - now(), 'do')}</span></button>`;
-    if (rw.type === 'free') return `<button class="feed free${rw.now ? ' now' : ''}" data-f data-act="open" data-arg="today"><span class="ft">${rw.now ? 'NOW' : clockShort(rw.from)}</span><span class="fb"><span class="fl">${rw.now ? 'YOU’RE FREE FOR' : 'FREE'}</span><span class="fh">${dur(rw.to - Math.max(rw.from, now()))}</span>${blockRow(rw.to - Math.max(rw.from, now()))}</span></button>`;
+    if (rw.type === 'busy') return `<button class="feed now busy" data-f data-act="open" data-arg="today"><span class="ft">NOW</span><span class="fb"><span class="fl">${esc(rw.label)}</span><span class="fh">${esc(rw.name)}</span><span class="fs">${noClock() ? '' : 'until ' + clock(rw.to) + ' · '}${dur(rw.to - now())} left</span>${blockRow(rw.to - now(), 'do')}</span></button>`;
+    if (rw.type === 'free') return `<button class="feed free${rw.now ? ' now' : ''}" data-f data-act="open" data-arg="today"><span class="ft">${rw.now ? 'NOW' : noClock() ? '' : clockShort(rw.from)}</span><span class="fb"><span class="fl">${rw.now ? 'YOU’RE FREE FOR' : 'FREE'}</span><span class="fh">${dur(rw.to - Math.max(rw.from, now()))}</span>${blockRow(rw.to - Math.max(rw.from, now()))}</span></button>`;
     if (rw.type === 'item') { const x = rw.x;
-      const sub = x.kind === 'routine' ? (routineMins(S.routines.find(r => r.id === x.id) || { steps: [] }) || '') + ' min' : (x.leaveBy && x.leaveBy > rw.start + MIN ? 'leave ' + clockShort(x.leaveBy) + ' · ' : '') + (x.after ? 'after ' + esc(lower(x.after)) + ' · ' + clockShort(rw.at) + '–' + clockShort(rw.end) : set.showRealTime || !set.startNotAt ? esc(lower(x.name)) + ' ' + clockShort(rw.at) + '–' + clockShort(rw.end) : 'until ' + clockShort(rw.end));
-      return `<button class="feed item${rw.now ? ' now' : ''}" data-f data-act="open" data-arg="today"><span class="ft">${rw.now ? 'NOW' : clockShort(rw.start)}</span><span class="fb"><span class="fl">${verb(x)}</span><span class="fh">${esc(x.name)}${x.kind === 'routine' ? ' routine' : ''}</span><span class="fs">${sub}</span><div class="blocks">${blockBits(Math.max(0, rw.at - Math.max(rw.start, now())), 'go')}${blockBits(rw.end - Math.max(rw.at, now()), 'do')}</div></span></button>`; }
-    return `<button class="feed end" data-f data-act="open" data-arg="today"><span class="ft">${clockShort(rw.from)}</span><span class="fb"><span class="fl">THAT’S IT FOR TODAY</span><span class="fs">free from here on</span></span></button>`;
+      const sub = noClock() ? (x.after ? 'after ' + esc(lower(x.after)) + ' · ' : '') + dur(rw.end - rw.at) : x.kind === 'routine' ? (routineMins(S.routines.find(r => r.id === x.id) || { steps: [] }) || '') + ' min' : (x.leaveBy && x.leaveBy > rw.start + MIN ? 'leave ' + clockShort(x.leaveBy) + ' · ' : '') + (x.after ? 'after ' + esc(lower(x.after)) + ' · ' + clockShort(rw.at) + '–' + clockShort(rw.end) : set.showRealTime || !set.startNotAt ? esc(lower(x.name)) + ' ' + clockShort(rw.at) + '–' + clockShort(rw.end) : 'until ' + clockShort(rw.end));
+      return `<button class="feed item${rw.now ? ' now' : ''}" data-f data-act="open" data-arg="today"><span class="ft">${rw.now ? 'NOW' : noClock() ? '' : clockShort(rw.start)}</span><span class="fb"><span class="fl">${verb(x)}</span><span class="fh">${esc(x.name)}${x.kind === 'routine' ? ' routine' : ''}</span><span class="fs">${sub}</span><div class="blocks">${blockBits(Math.max(0, rw.at - Math.max(rw.start, now())), 'go')}${blockBits(rw.end - Math.max(rw.at, now()), 'do')}</div></span></button>`; }
+    return `<button class="feed end" data-f data-act="open" data-arg="today"><span class="ft">${noClock() ? '' : clockShort(rw.from)}</span><span class="fb"><span class="fl">THAT’S IT FOR TODAY</span><span class="fs">free from here on</span></span></button>`;
   }).join('');
 }
 SCREENS.menu = () => ({ title: '< MENU', html: `<div class="tiles">${APPS.map(([n, g, s]) => `<button class="tile" data-f data-act="open" data-arg="${s}">${icon(g, '')}<b>${n}</b></button>`).join('')}</div>` });
@@ -329,7 +329,7 @@ SCREENS.home = () => {
   let label = 'NOW', text = 'Nothing scheduled. You’re free.';
   const busy = busyNow();
   if (S.run) { label = 'IN PROGRESS'; text = runRoutine()?.name + ' routine'; }
-  else if (busy) { label = busyLabel(busy); text = busy.name + ' until ' + clock(busy.end); }
+  else if (busy) { label = busyLabel(busy); text = busy.name + (noClock() ? ' · ' + dur(busy.end - now()) + ' left' : ' until ' + clock(busy.end)); }
   else if (due) { label = 'REMINDER'; text = due.text; }
   else if (nx && nx.startBy > now()) { label = 'FREE FOR ' + dur(nx.startBy - now()); text = 'then ' + nx.label + ' at ' + clock(nx.startBy); }
   else if (nx) { label = 'NOW'; text = nx.label.charAt(0).toUpperCase() + nx.label.slice(1); }
@@ -349,7 +349,7 @@ SCREENS.today = (v) => {
   let out = '';
   if (busy && !(nx && nx.startBy <= now())) {
     const after = starts().find(x => x.startBy >= busy.end - 5 * MIN && x.key !== busy.key);
-    out += win(busyLabel(busy), `<span class="h1">${esc(busy.name)}</span><span class="t">until <span class="hl">${clock(busy.end)}</span></span>${after ? `<span class="s">then ${esc(after.label)} at ${clock(after.startBy)}</span>` : '<span class="s">then you\u2019re free</span>'}`);
+    out += win(busyLabel(busy), `<span class="h1">${esc(busy.name)}</span><span class="t">${noClock() ? `<span class="hl">${dur(busy.end - now())}</span> left` : `until <span class="hl">${clock(busy.end)}</span>`}</span>${after ? `<span class="s">then ${esc(after.label)}${noClock() ? '' : ' at ' + clock(after.startBy)}</span>` : '<span class="s">then you\u2019re free</span>'}`);
   }
   if (S.run) { const r = runRoutine(); out += win('IN PROGRESS', `<span class="h1">${esc(r?.name || 'Routine')}</span><div class="btns wide">${btn('CONTINUE', 'open', 'run', 'go')}</div>`); }
   for (const j of due.slice(0, 2)) out += win('NOW', `<span class="h1">${esc(j.text)}</span><span class="s">Reminder from ${clock(j.remindAt)}</span><div class="btns">${btn('SNOOZE 10', 'snoozeJot', j.id)}${btn('DONE', 'doneJot', j.id, 'y')}</div>`);
@@ -360,7 +360,7 @@ SCREENS.today = (v) => {
   } else if (nx && !busy) {
     const free = nx.startBy - now();
     const blocks = Math.ceil(free / (10 * MIN)), shown = Math.min(12, blocks);
-    out += win('YOU’RE FREE FOR' + (nx.live ? '' : ''), `<span class="big">${dur(free)}</span><span class="t">then ${esc(nx.label)} at <span class="hl">${clock(nx.startBy)}</span>${set.showRealTime || !set.startNotAt ? ' <span class="dim">(' + esc(nx.name) + ' ' + clock(nx.at) + ')</span>' : ''}</span>
+    out += win('YOU’RE FREE FOR' + (nx.live ? '' : ''), `<span class="big">${dur(free)}</span><span class="t">then ${esc(nx.label)}${noClock() ? '' : ` at <span class="hl">${clock(nx.startBy)}</span>`}${set.showRealTime || !set.startNotAt ? ' <span class="dim">(' + esc(nx.name) + ' ' + clock(nx.at) + ')</span>' : ''}</span>
       ${set.showFree ? `<div class="blocks" role="img" aria-label="${blocks} blocks of 10 minutes free">${Array.from({ length: shown }, (_, k) => `<i class="${k === shown - 1 && free % (10 * MIN) && free % (10 * MIN) < 5 * MIN ? 'half' : ''}"></i>`).join('')}${blocks > 12 ? `<b>+${blocks - 12}</b>` : ''}</div>${calm() ? '' : '<span class="lab">EACH BLOCK = 10 MIN OF DOING</span>'}` : ''}${nx.live ? `<span class="s">Travel ~${nx.travel} min right now (Apple Maps)</span>` : ''}`);
     if (nx.kind !== 'routine' && !nx.after && !calm()) {        // calm: the blocks already say this
       const total = nx.at - now(), seg = (a, b, c, l) => b > a ? `<div class="${c}" style="flex:${Math.max(1, b - a)}">${l}</div>` : '';
@@ -396,6 +396,7 @@ SCREENS.today = (v) => {
   return { title: '< TODAY', html: out };
 };
 const calm = () => S.settings.calm !== false;
+const noClock = () => !!S.settings.noClock;   // blocks and durations only, no clock times
 ACT.todayMore = () => { const v = top(); v.more = !v.more; render(); };
 const btn2 = (label, act, arg = '') => `<button class="link" data-f data-act="${act}" data-arg="${esc(arg)}">${label}</button>`;
 function leaveWin() {
@@ -411,7 +412,7 @@ ACT.readied = key => { S.doneKeys[key] = now(); native('done', { group: key }); 
 function lineup() {
   const items = dayItems(now()); if (!items.length) return '';
   return win('TODAY\u2019S LINEUP', `<div class="list">${items.map(x => { const past = x.end <= now(), cur = x.at <= now() && now() < x.end;
-    return `<div class="li"${past ? ' style="color:#888"' : ''}><span>${cur ? icon('next') + ' ' : ''}${esc(x.name)}${x.after ? `<span class="sub">after ${esc(lower(x.after))}</span>` : ''}</span><span class="r">${clockShort(x.at)}\u2013${clockShort(x.end)}</span></div>`; }).join('')}</div>`, dayName(now()));
+    return `<div class="li"${past ? ' style="color:#888"' : ''}><span>${cur ? icon('next') + ' ' : ''}${esc(x.name)}${x.after ? `<span class="sub">after ${esc(lower(x.after))}</span>` : ''}</span><span class="r">${noClock() ? dur(x.end - x.at) : clockShort(x.at) + '\u2013' + clockShort(x.end)}</span></div>`; }).join('')}</div>`, dayName(now()));
 }
 ACT.otherIdea = () => { top().skip = (top().skip || 0) + 1; render(); };
 ACT.rest = () => { const nx = nextStart(); S.restUntil = nx ? nx.startBy - S.settings.headsUp * MIN : now() + 30 * MIN; toast('REST ON PURPOSE'); save(); render(); };
@@ -993,7 +994,7 @@ SCREENS.settings = () => {
   const cyc = (k, label, unit = ' min') => `<div class="row" style="align-items:center"><span class="t" style="flex:1">${label}</span><button class="chip on" data-f data-act="cyc" data-arg="${k}" style="min-width:76px">${s[k]}${unit}</button></div>`;
   return { title: '< SETTINGS', html: `
     ${win('INSTEAD OF', `<span class="t strike">Class at 3:00 PM</span><span class="lab">JOT-IT! SAYS</span><span class="t">Free until 2:15. Then get ready. I’ll ping you.</span>`)}
-    ${win('HOW I SHOW TIME', [tog('startNotAt', 'Say when to START, not when it is'), tog('showFree', 'Show free time left, not a countdown'), tog('suggestGaps', 'Suggest one thing for gaps over 15 min'), tog('waitingCheck', 'Check in if I’ve been "just waiting" for 20 min'), tog('showRealTime', 'Show the real event time too')].join(''))}
+    ${win('HOW I SHOW TIME', [tog('noClock', 'Hide clock times (blocks and minutes only)'), tog('startNotAt', 'Say when to START, not when it is'), tog('showFree', 'Show free time left, not a countdown'), tog('suggestGaps', 'Suggest one thing for gaps over 15 min'), tog('waitingCheck', 'Check in if I’ve been "just waiting" for 20 min'), tog('showRealTime', 'Show the real event time too')].join(''))}
     ${win('REMINDERS', [cyc('buffer', 'Buffer before anything'), cyc('headsUp', 'Heads-up before'), cyc('nudgeEvery', 'Ask again every'), tog('quiet', 'Quiet hours 11:30p–7a (gentle ones wait)'), tog('haptics', 'Haptic clicks')].join('') + `<div class="btns">${btn(NATIVE ? 'SEND A TEST' : 'NEEDS THE IPHONE APP', 'testNotify')}</div>`)}
     ${win('CANVAS', !MH?.jotitCanvas ? '<span class="t">Connect Canvas from the iPhone app to see what\u2019s due.</span>'
       : S.canvas.connected ? `<span class="t">Connected. ${S.canvas.items.length} items${S.canvas.fetched ? ' · synced ' + ago(S.canvas.fetched) : ''}.</span><div class="btns">${btn('DISCONNECT', 'cvDisconnect')}${btn('SYNC NOW', 'cvSync', '', 'y')}</div>`
@@ -1009,7 +1010,7 @@ SCREENS.settings = () => {
     <div class="note">Jot-It! · saved on this device only</div>` };
 };
 const CYCLES = { buffer: [0, 5, 10, 15, 20], headsUp: [0, 5, 10, 15], nudgeEvery: [2, 3, 5, 10] };
-ACT.tog = k => { S.settings[k] = !S.settings[k]; save(); render(); };
+ACT.tog = k => { S.settings[k] = !S.settings[k]; save(); render(); tickClock(); };
 ACT.calmTog = () => { S.settings.calm = S.settings.calm === false; applyLook(); save(); render(); };
 ACT.cyc = k => { const o = CYCLES[k]; S.settings[k] = o[(o.indexOf(+S.settings[k]) + 1) % o.length]; save(); render(); };
 ACT.ink = c => { S.settings.ink = c; applyLook(); save(); render(); };
@@ -1178,7 +1179,7 @@ document.addEventListener('keydown', e => {
 
 /* clock in the bar */
 const clockEl = document.getElementById('clock');
-const tickClock = () => { clockEl.textContent = clock(now()); };
+const tickClock = () => { clockEl.textContent = noClock() ? '' : clock(now()); };
 setInterval(tickClock, 15000); tickClock();
 
 /* first run: your week, the Monday pick-up and two starter routines. Only fills what's empty. */

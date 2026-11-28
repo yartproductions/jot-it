@@ -64,6 +64,13 @@ with sync_playwright() as p:
     # a second open never re-seeds
     pg.reload(); pg.wait_for_timeout(200)
     check('opening again keeps your edits (no re-seeding)', S('week.length') == 7 and S('planLib[0].on') is False)
+    # hide clock times: blocks and durations only
+    pg.evaluate("jotitDebug.S.settings.noClock=true;jotitDebug.save()"); pg.reload(); pg.wait_for_timeout(400)
+    import re as _re
+    feed = pg.inner_text('#view')
+    check('Hide clock times: home has no clock times at all', not _re.search(r'\d:\d\d', feed) and pg.inner_text('#clock') == '' and 'NOW' in feed, feed[:300])
+    nav(pg, 'today'); t = pg.inner_text('#view')
+    check('…and neither does Today', not _re.search(r'\d:\d\d', t), t[:300])
     check('no page errors', not errors, errors)
     b.close()
 srv.shutdown(); print(f'\n{sum(ok)}/{len(ok)} passed'); sys.exit(0 if all(ok) else 1)
