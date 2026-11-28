@@ -12,7 +12,7 @@ const DEFAULTS = {
   dismissed: [], restUntil: 0, run: null, focus: null, notifyAsked: false,
   settings: { startNotAt: true, showFree: true, suggestGaps: true, waitingCheck: true, showRealTime: false,
     buffer: 10, headsUp: 10, nudgeEvery: 3, quiet: true, quietStart: '23:30', quietEnd: '07:00',
-    ink: '#b4b4b4', accent: '#ffd23f', haptics: true, brain: 'auto', shake: true, travelMode: 'drive' }
+    ink: '#b4b4b4', accent: '#ffd23f', haptics: true, brain: 'auto', shake: true, calm: true, travelMode: 'drive' }
 };
 const load = () => {
   try {
@@ -289,7 +289,8 @@ SCREENS.home = () => {
   return { title: 'JOT-IT!', html: `
     <button class="win wb" style="border:0;text-align:left;cursor:pointer" data-f data-act="open" data-arg="today"><span class="lab">${esc(label)}</span><span class="h1">${esc(text)}</span></button>
     <button class="dumpbar" data-f data-act="open" data-arg="dump">${icon('plus', '')}<b>BRAIN DUMP</b><span>say everything, I’ll sort it</span></button>
-    <div class="tiles">${APPS.map(([n, g, s]) => `<button class="tile${s === 'jot' ? ' y' : ''}" data-f data-act="open" data-arg="${s}">${icon(g, '')}<b>${n}</b></button>`).join('')}</div>
+    <div class="tiles">${(calm() ? APPS.filter(a => a[2] !== 'settings' && a[2] !== 'find') : APPS).map(([n, g, s]) => `<button class="tile${s === 'jot' && !calm() ? ' y' : ''}" data-f data-act="open" data-arg="${s}">${icon(g, '')}<b>${n}</b></button>`).join('')}</div>
+    ${calm() ? `<div class="quiet">${btn2('FIND IT', 'open', 'find')}${btn2('SETTINGS', 'open', 'settings')}</div>` : ''}
     ${S.jots.filter(j => !j.done && !j.remindAt).length ? `<div class="note">${S.jots.filter(j => !j.done && !j.remindAt).length} jots in your inbox</div>` : ''}` };
 };
 ACT.open = s => { if (s === 'settings' && MH?.jotitBrain) brainStatus(); go(s); };
@@ -313,8 +314,8 @@ SCREENS.today = (v) => {
     const free = nx.startBy - now();
     const blocks = Math.ceil(free / (10 * MIN)), shown = Math.min(12, blocks);
     out += win('YOU’RE FREE FOR' + (nx.live ? '' : ''), `<span class="big">${dur(free)}</span><span class="t">then ${esc(nx.label)} at <span class="hl">${clock(nx.startBy)}</span>${set.showRealTime || !set.startNotAt ? ' <span class="dim">(' + esc(nx.name) + ' ' + clock(nx.at) + ')</span>' : ''}</span>
-      ${set.showFree ? `<div class="blocks" role="img" aria-label="${blocks} blocks of 10 minutes free">${Array.from({ length: shown }, (_, k) => `<i class="${k === shown - 1 && free % (10 * MIN) && free % (10 * MIN) < 5 * MIN ? 'half' : ''}"></i>`).join('')}${blocks > 12 ? `<b>+${blocks - 12}</b>` : ''}</div><span class="lab">EACH BLOCK = 10 MIN OF DOING</span>` : ''}${nx.live ? `<span class="s">Travel ~${nx.travel} min right now (Apple Maps)</span>` : ''}`);
-    if (nx.kind !== 'routine' && !nx.after) {
+      ${set.showFree ? `<div class="blocks" role="img" aria-label="${blocks} blocks of 10 minutes free">${Array.from({ length: shown }, (_, k) => `<i class="${k === shown - 1 && free % (10 * MIN) && free % (10 * MIN) < 5 * MIN ? 'half' : ''}"></i>`).join('')}${blocks > 12 ? `<b>+${blocks - 12}</b>` : ''}</div>${calm() ? '' : '<span class="lab">EACH BLOCK = 10 MIN OF DOING</span>'}` : ''}${nx.live ? `<span class="s">Travel ~${nx.travel} min right now (Apple Maps)</span>` : ''}`);
+    if (nx.kind !== 'routine' && !nx.after && !calm()) {        // calm: the blocks already say this
       const total = nx.at - now(), seg = (a, b, c, l) => b > a ? `<div class="${c}" style="flex:${Math.max(1, b - a)}">${l}</div>` : '';
       const part = new Date(nx.at).getHours() < 12 ? 'MORNING' : new Date(nx.at).getHours() < 17 ? 'AFTERNOON' : 'EVENING';
       out += win('THE REST OF YOUR ' + part, `<div class="tl" role="img" aria-label="Free until ${clock(nx.startBy)}, then get ready, then go">${seg(now(), nx.startBy, 'f', 'FREE')}${seg(nx.startBy, nx.leaveBy, 'r', 'READY')}${seg(nx.leaveBy, nx.at, 'g', 'GO')}</div>
@@ -325,7 +326,7 @@ SCREENS.today = (v) => {
       if (S.restUntil > now()) out += win('RESTING ON PURPOSE', `<span class="t">Enjoy it. I’ll ping you at ${clock(Math.min(S.restUntil, nx.startBy - set.headsUp * MIN))}.</span><div class="btns">${btn('STOP RESTING', 'unrest')}</div>`);
       else {
         const fit = suggestion(free, v.skip || 0);
-        out += win('THIS FITS IN YOUR FREE TIME', fit
+        if (fit || !calm()) out += win('THIS FITS IN YOUR FREE TIME', fit
           ? `<div class="row"><span class="h1">${esc(fit.text)}</span><span class="s">~${+fit.est || 15} min</span></div><div class="btns wide">${btn('START IT NOW', 'startFocus', fit.id, 'go')}</div><div class="links">${btn2('OTHER IDEA', 'otherIdea')}${btn2('JUST REST', 'rest')}${btn2('FOCUS 25', 'focus25')}</div>`
           : `<span class="t">Nothing on your list fits. Rest on purpose, or jot something down.</span><div class="links">${btn2('JOT SOMETHING', 'open', 'jot')}${btn2('JUST REST', 'rest')}${btn2('FOCUS 25', 'focus25')}</div>`);
       }
@@ -333,13 +334,22 @@ SCREENS.today = (v) => {
   } else if (!S.run && !due.length && !busy) {
     out += win('NOW', `<span class="h1">Nothing scheduled.</span><span class="t">Add a plan and I’ll do the timing for you.</span><div class="btns">${btn('ADD A PLAN', 'newPlan', '', 'y')}</div>`);
   }
+  // calm: one thing at a time. The rest of the day waits behind one button (before-you-leave shows when it's time).
+  const leaving = nx && !busy && nx.leaveBy - now() <= 20 * MIN && nx.kind !== 'routine';
+  if (calm() && !v.more) {
+    if (leaving) out += leaveWin();
+    return { title: '< TODAY', html: out + `<button class="more" data-f data-act="todayMore">SHOW THE REST OF MY DAY</button>` };
+  }
   out += lineup();
   const due7 = dueSoon();
   if (due7.length) out += win('DUE SOON', `<div class="list">${due7.slice(0, 5).map(i => `<button class="li" data-f data-act="openDue" data-arg="${esc(i.id)}"><span>${esc(i.title)}<span class="sub">${esc(i.course)}${i.missing ? ' · MISSING' : ''}</span></span><span class="r">${dueText(i.due)}</span></button>`).join('')}</div>`, due7.length > 5 ? '+' + (due7.length - 5) : 'CANVAS');
   out += leaveWin();
+  if (calm()) return { title: '< TODAY', html: out + `<button class="more" data-f data-act="todayMore">SHOW LESS</button>` };
   if (nx && nx.startBy > now() && !busy) out += `<div class="note">I’ll tell you when to ${esc(nx.label)}. You don’t have to watch the clock.</div>`;
   return { title: '< TODAY', html: out };
 };
+const calm = () => S.settings.calm !== false;
+ACT.todayMore = () => { const v = top(); v.more = !v.more; render(); };
 const btn2 = (label, act, arg = '') => `<button class="link" data-f data-act="${act}" data-arg="${esc(arg)}">${label}</button>`;
 function leaveWin() {
   const L = S.leave; if (L.day !== dayKey()) { L.day = dayKey(); L.checked = []; }
@@ -947,12 +957,13 @@ SCREENS.settings = () => {
     ${win('BRAIN DUMP', brainSettings())}
     ${win('WIDGETS', `<span class="t">Make Home Screen widgets look see-through by matching your wallpaper.</span><div class="btns">${btn(S.wall.spots.length ? 'EDIT SPOTS (' + S.wall.spots.length + ')' : 'SET UP', 'open', 'wall', 'y')}</div>`)}
     ${win('BEFORE YOU LEAVE LIST', `<textarea class="in" id="leaveList" data-f aria-label="Before you leave list, one per line">${esc(S.leave.list.join('\n'))}</textarea><div class="btns">${btn('SAVE LIST', 'saveLeave')}</div>`)}
-    ${win('LOOK', `<span class="lab">SCREEN</span><div class="chips">${['#b4b4b4', '#9fb0d8', '#c7b0dc', '#b7cfa6'].map(c => `<button class="chip${s.ink === c ? ' on' : ''}" data-f data-act="ink" data-arg="${c}" style="box-shadow:inset 0 0 0 2px #000,inset 0 0 0 8px ${c}" aria-label="Screen tint ${c}">${s.ink === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>
+    ${win('LOOK', `<div class="row" style="align-items:center"><span class="t" style="flex:1">Calm screen: less on it, plain background</span><button class="tog${s.calm !== false ? ' on' : ''}" data-f data-act="calmTog" aria-pressed="${s.calm !== false}">${s.calm !== false ? 'ON' : 'OFF'}</button></div><span class="lab">SCREEN</span><div class="chips">${['#b4b4b4', '#9fb0d8', '#c7b0dc', '#b7cfa6'].map(c => `<button class="chip${s.ink === c ? ' on' : ''}" data-f data-act="ink" data-arg="${c}" style="box-shadow:inset 0 0 0 2px #000,inset 0 0 0 8px ${c}" aria-label="Screen tint ${c}">${s.ink === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>
       <span class="lab">HIGHLIGHT</span><div class="chips">${['#ffd23f', '#7fe0c4', '#ff9f80', '#9fc4ff'].map(c => `<button class="chip${s.accent === c ? ' on' : ''}" data-f data-act="accent" data-arg="${c}" style="background:${c};color:#000" aria-label="Highlight ${c}">${s.accent === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>`)}
     <div class="note">Jot-It! · saved on this device only</div>` };
 };
 const CYCLES = { buffer: [0, 5, 10, 15, 20], headsUp: [0, 5, 10, 15], nudgeEvery: [2, 3, 5, 10] };
 ACT.tog = k => { S.settings[k] = !S.settings[k]; save(); render(); };
+ACT.calmTog = () => { S.settings.calm = S.settings.calm === false; applyLook(); save(); render(); };
 ACT.cyc = k => { const o = CYCLES[k]; S.settings[k] = o[(o.indexOf(+S.settings[k]) + 1) % o.length]; save(); render(); };
 ACT.ink = c => { S.settings.ink = c; applyLook(); save(); render(); };
 ACT.accent = c => { S.settings.accent = c; applyLook(); save(); render(); };
@@ -999,7 +1010,7 @@ function syncCanvas(loud) {
     if (loud) toast('SYNCED ' + S.canvas.items.length); save(); render();
   });
 }
-function applyLook() { document.documentElement.style.setProperty('--ink', S.settings.ink); document.documentElement.style.setProperty('--accent', S.settings.accent); }
+function applyLook() { document.body.classList.toggle('calm', S.settings.calm !== false); document.documentElement.style.setProperty('--ink', S.settings.ink); document.documentElement.style.setProperty('--accent', S.settings.accent); }
 
 /* ---------------- render + focus ---------------- */
 let focusIdx = 0, tickT = 0;

@@ -28,7 +28,7 @@ with sync_playwright() as p:
     check('…the Monday pick-up plug-in, after work', S("planLib[0].name") == 'Pick up my girl' and S("planLib[0].days.join()") == '1')
     check('…and Morning + Night routines', sorted(S("routines.map(r=>r.name)")) == ['Morning', 'Night'])
     pg.click('[data-act="open"][data-arg="today"]'); pg.wait_for_timeout(150)
-    t = pg.inner_text('#view')
+    pg.click('[data-act="todayMore"]'); pg.wait_for_timeout(120); t = pg.inner_text('#view')
     check('11:00 Monday: in class until 1:00', 'IN CLASS' in t and 'until 1:00 PM' in t and 'Nothing scheduled' not in t, t[:160])
     check('…then get ready for work', 'then get ready for work at 1:45 PM' in t, t[:220])
     check("today's lineup shows class, work and the pick-up", 'LINEUP' in t and 'Pick up my girl' in t and 'after work' in t.lower(), t)

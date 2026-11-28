@@ -24,7 +24,7 @@ with sync_playwright() as p:
     def home():
         pg.evaluate('document.activeElement && document.activeElement.blur()'); pg.wait_for_timeout(80); pg.click('#kHome')
     act = lambda a, arg=None: pg.click(f'[data-act="{a}"]' + (f'[data-arg="{arg}"]' if arg is not None else ''))
-    check('home shows six tiles', pg.locator('.tile').count() == 6)
+    check('calm home: four tiles, Find It + Settings as quiet links', pg.locator('.tile').count() == 4 and pg.locator('.quiet [data-arg="settings"]').count() == 1)
     shot('home')
     # trackpad: press the pad's right edge, then its middle
     box = pg.locator('#pad').bounding_box()
@@ -41,7 +41,7 @@ with sync_playwright() as p:
     drag(0, 4, 17)   # 68px slowly ≈ 3 steps down from the top (card › dump › TODAY › ROUTINES)
     check('dragging the trackball down moves the highlight step by step', 'ROUTINES' in pg.inner_text('.foc'), pg.inner_text('.foc'))
     drag(4, 0, 7)    # 28px right ≈ 1 step
-    check('…and sideways', 'FIND IT' in pg.inner_text('.foc'), pg.inner_text('.foc'))
+    check('…and sideways', 'PLANS' in pg.inner_text('.foc'), pg.inner_text('.foc'))
     drag(0, -6, 12, 4)   # a quick flick up goes further than a slow drag of the same length
     check('a fast flick covers more ground', any(w in pg.inner_text('.foc') for w in ['TODAY', 'JOT', 'FREE', 'Nothing']), pg.inner_text('.foc'))
     pg.click('#kHome'); pg.wait_for_timeout(100); drag(0, 4, 6); drag(0, 0, 0)
@@ -59,9 +59,11 @@ with sync_playwright() as p:
     shot('jot')
     home(); act('open', 'today'); pg.wait_for_timeout(150)
     t = pg.inner_text('#view')
-    check('Today shows free time forwards', "FREE FOR" in t and 'then get ready for class at' in t and pg.locator('.blocks i').count() >= 6 and 'EACH BLOCK = 10 MIN' in t and "You don’t have to watch the clock" in t, t[:300])
+    check('Today shows free time forwards, and only that (calm)', "FREE FOR" in t and 'then get ready for class at' in t and pg.locator('.blocks i').count() >= 6 and 'LINEUP' not in t and 'SHOW THE REST OF MY DAY' in t, t[:300])
+    pg.click('[data-act="todayMore"]'); pg.wait_for_timeout(120); t = pg.inner_text('#view')
+    check('…the rest of the day is one tap away', 'LINEUP' in t and 'SHOW LESS' in t, t[-300:])
     check('Today suggests a jot that fits', 'Reply to advisor' in t and 'START IT NOW' in t)
-    check('the real event time is hidden by default', 'Class' not in t.split('THE REST')[0], t[:200])
+    check('the real event time is hidden by default', 'Class' not in pg.locator('.win').first.inner_text(), pg.locator('.win').first.inner_text())
     shot('today')
     # reminders: built backwards from the plan, wording says when to start
     pg.evaluate('jotitDebug.S.settings.quiet=false')   # the test may run at night

@@ -54,7 +54,7 @@ with sync_playwright() as p:
     pg.click('#kHome'); pg.click('[data-act="open"][data-arg="settings"]'); pg.click('[data-act="cvConnect"]'); pg.wait_for_timeout(500)
     check('connecting Canvas syncs what\'s due', pg.evaluate("jotitDebug.S.canvas.connected && jotitDebug.S.canvas.items.length===2"))
     pg.click('#kHome'); pg.click('[data-act="open"][data-arg="today"]'); pg.wait_for_timeout(200)
-    t = pg.inner_text('#view')
+    pg.click('[data-act="todayMore"]'); pg.wait_for_timeout(120); t = pg.inner_text('#view')
     check('Today shows DUE SOON with unsubmitted work only', 'DUE SOON' in t and 'Essay 2' in t and 'Sketchbook' not in t, t[-400:])
     pg.evaluate("jotitDebug.S.settings.quiet=false")
     sch = pg.evaluate("jotitDebug.buildSchedule()")
