@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""The page talks to the iPhone app: asks permission, hands iOS the reminder list, applies Done tapped on a notification."""
+import sys, threading, functools, http.server, os
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+ROOT = Path(__file__).resolve().parent.parent
+ok = []
+def check(n, c, d=''):
+    ok.append(bool(c)); print(('PASS ' if c else 'FAIL ') + n + (f'  [{d}]' if d and not c else ''))
+H = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(ROOT)); H.log_message = lambda *a: None
+srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+url = f'http://127.0.0.1:{srv.server_address[1]}/'
+FAKE = """window.__calls=[];window.__actions=[];window.webkit={messageHandlers:{
+  jotitNotify:{postMessage:m=>{__calls.push(m);if(m.op==='drain'){const a=__actions;window.__actions=[];return Promise.resolve({actions:a})}return Promise.resolve({ok:true,granted:true})}},
+  jotitHaptics:{postMessage:k=>__calls.push({op:'haptic',k})}}};"""
+errors = []
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get('CHROME', '/usr/bin/google-chrome'), args=['--no-sandbox'])
+    ctx = b.new_context(viewport={'width': 390, 'height': 844}); ctx.route('https://fonts.*/**', lambda r: r.abort())
+    ctx.add_init_script(FAKE)
+    pg = ctx.new_page(); pg.on('pageerror', lambda e: errors.append(str(e)))
+    pg.goto(url); pg.wait_for_timeout(500)
+    ops = lambda: [c['op'] for c in pg.evaluate('__calls')]
+    check('asks for notification permission once', ops().count('permission') == 1, ops())
+    pg.evaluate("""(()=>{const S=jotitDebug.S;S.settings.quiet=false;S.events.push({id:'e1',name:'Class',at:Date.now()+3*3600e3,prep:20,travel:15});
+      S.jots.push({id:'j1',text:'Call dentist',kind:'todo',created:Date.now(),remindAt:Date.now()+3600e3,est:15});jotitDebug.save()})()""")
+    pg.wait_for_timeout(700)
+    sch = [c for c in pg.evaluate('__calls') if c['op'] == 'schedule']
+    items = sch[-1]['items'] if sch else []
+    check('hands iOS the reminder list', len(items) >= 8 and all(isinstance(i['at'], (int, float)) and i['id'] and i['group'] for i in items), len(items))
+    check('repeats get firmer', any(i.get('firm') for i in items) and any(not i.get('firm') for i in items))
+    check('jot reminders carry Done/Snooze', any(i['group'] == 'jot:j1' and i.get('actions') for i in items))
+    # Done tapped on the jot's notification while the app was closed
+    pg.evaluate("__actions=[{group:'jot:j1',action:'done'}]; document.dispatchEvent(new Event('visibilitychange'))")
+    pg.wait_for_timeout(600)
+    check('Done from a notification marks the jot done', pg.evaluate("!!jotitDebug.S.jots[0].done"))
+    sch2 = [c for c in pg.evaluate('__calls') if c['op'] == 'schedule'][-1]['items']
+    check('…and its reminders are dropped', not any(i['group'] == 'jot:j1' for i in sch2))
+    pg.evaluate("window.jotitAction('ev:e1:x','done')"); pg.wait_for_timeout(500)
+    check('Done on a plan reminder marks you as on your way', pg.evaluate("jotitDebug.S.events[0].readied===true"))
+    pg.click('#pad'); pg.wait_for_timeout(100)
+    check('trackpad clicks reach the haptics engine', 'haptic' in ops())
+    check('no page errors', not errors, errors)
+    b.close()
+srv.shutdown(); print(f'\n{sum(ok)}/{len(ok)} passed'); sys.exit(0 if all(ok) else 1)

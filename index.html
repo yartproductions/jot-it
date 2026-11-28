@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#1e1e20">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Jot-It!</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Silkscreen&family=VT323&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="device">
+  <main id="screen">
+    <header id="bar"><span id="title">JOT-IT!</span><span id="clock"></span></header>
+    <section id="view" aria-live="polite"></section>
+    <div id="toast" role="status"></div>
+  </main>
+  <nav id="keys" aria-label="Controls">
+    <button id="kBack" class="key" type="button">BACK</button>
+    <button id="pad" type="button" aria-label="Trackpad: push a direction to move, press to pick"><span></span></button>
+    <button id="kHome" class="key" type="button">HOME</button>
+  </nav>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,90 @@
+import SwiftUI
+import WebKit
+import UIKit
+
+/// Loads the hosted Jot-It! page and connects it to the iPhone:
+/// - `jotitNotify` (replies): permission, schedule, done, drain, test — native reminders
+/// - `jotitHaptics`: trackpad clicks and confirmations on the Taptic Engine
+/// Only the top-level page from the trusted origin is listened to.
+struct JotItWebView: UIViewRepresentable {
+    let hostedURL: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator(trusted: hostedURL) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let controller = WKUserContentController()
+        controller.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "jotitNotify")
+        controller.add(context.coordinator, name: "jotitHaptics")
+        let config = WKWebViewConfiguration()
+        config.userContentController = controller
+        config.websiteDataStore = .default()   // keeps your saved jots, plans and routines
+        let web = WKWebView(frame: .zero, configuration: config)
+        let bg = UIColor(red: 0.118, green: 0.118, blue: 0.125, alpha: 1)
+        web.isOpaque = false
+        web.backgroundColor = bg
+        web.scrollView.backgroundColor = bg
+        web.scrollView.bounces = false
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.navigationDelegate = context.coordinator
+        #if DEBUG
+        if #available(iOS 16.4, *) { web.isInspectable = true }
+        #endif
+        JotItReminders.shared.webView = web
+        context.coordinator.webView = web
+        web.load(URLRequest(url: hostedURL, cachePolicy: .reloadRevalidatingCacheData))
+        return web
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
+        let trusted: URL
+        weak var webView: WKWebView?
+        private let selection = UISelectionFeedbackGenerator()
+        private let impact = UIImpactFeedbackGenerator(style: .light)
+        private let notify = UINotificationFeedbackGenerator()
+
+        init(trusted: URL) { self.trusted = trusted; super.init(); selection.prepare(); impact.prepare() }
+
+        private func isTrusted(_ message: WKScriptMessage) -> Bool {
+            let o = message.frameInfo.securityOrigin
+            return message.frameInfo.isMainFrame && o.protocol == trusted.scheme && o.host == trusted.host
+        }
+
+        // haptics
+        func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard isTrusted(message), message.name == "jotitHaptics" else { return }
+            switch message.body as? String {
+            case "success": notify.notificationOccurred(.success)
+            case "confirm": impact.impactOccurred(intensity: 0.8)
+            default: selection.selectionChanged(); selection.prepare()
+            }
+        }
+
+        // reminders (reply-able)
+        func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage,
+                                   replyHandler: @escaping (Any?, String?) -> Void) {
+            guard isTrusted(message), let body = message.body as? [String: Any], let op = body["op"] as? String else {
+                replyHandler(nil, "not allowed"); return
+            }
+            let r = JotItReminders.shared
+            switch op {
+            case "permission": r.requestPermission { ok in replyHandler(["granted": ok], nil) }
+            case "schedule": r.schedule(body["items"] as? [[String: Any]] ?? []); replyHandler(["ok": true], nil)
+            case "done": if let g = body["group"] as? String { r.cancel(group: g) }; replyHandler(["ok": true], nil)
+            case "drain": replyHandler(["actions": r.drain()], nil)
+            case "test": r.test(); replyHandler(["ok": true], nil)
+            default: replyHandler(nil, "unknown op")
+            }
+        }
+
+        // no connection on first launch: a plain retry screen instead of a blank one
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            let html = """
+            <html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#1e1e20;color:#eee;font:20px ui-monospace,monospace;text-align:center">
+            <div>JOT-IT! NEEDS THE INTERNET<br>THE FIRST TIME.<br><br><a href="\(trusted.absoluteString)" style="color:#ffd23f">TRY AGAIN</a></div></body></html>
+            """
+            webView.loadHTMLString(html, baseURL: nil)
+        }
+    }
+}

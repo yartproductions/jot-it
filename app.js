@@ -1,0 +1,617 @@
+/* Jot-It! — a calm pixel helper for forgetful brains.
+   Everything is saved on this device (localStorage). In the iPhone app, reminders are scheduled by iOS
+   itself (jotitNotify bridge), so they fire with the app closed. */
+(() => {
+'use strict';
+
+/* ---------------- storage ---------------- */
+const KEY = 'jotit.v1';
+const DEFAULTS = {
+  jots: [], items: [], events: [], routines: [], runs: [],
+  leave: { list: ['Keys', 'Wallet', 'Charger', 'ID card', 'Headphones'], day: '', checked: [] },
+  dismissed: [], restUntil: 0, run: null, focus: null, notifyAsked: false,
+  settings: { startNotAt: true, showFree: true, suggestGaps: true, waitingCheck: true, showRealTime: false,
+    buffer: 10, headsUp: 10, nudgeEvery: 3, quiet: true, quietStart: '23:30', quietEnd: '07:00',
+    ink: '#b4b4b4', accent: '#ffd23f', haptics: true }
+};
+const load = () => {
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+    if (s && typeof s === 'object') return { ...structuredClone(DEFAULTS), ...s, settings: { ...DEFAULTS.settings, ...(s.settings || {}) }, leave: { ...DEFAULTS.leave, ...(s.leave || {}) } };
+  } catch (e) {}
+  return structuredClone(DEFAULTS);
+};
+const S = load();
+let saveT = 0;
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+  clearTimeout(saveT); saveT = setTimeout(syncReminders, 300);
+}
+const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
+
+/* ---------------- time helpers ---------------- */
+const MIN = 60000;
+const now = () => Date.now();
+const dayKey = (t = now()) => { const d = new Date(t); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); };
+const at = (hhmm, base = now()) => { const [h, m] = String(hhmm).split(':').map(Number); const d = new Date(base); d.setHours(h || 0, m || 0, 0, 0); return d.getTime(); };
+const hhmm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+const clock = t => { const d = new Date(t); let h = d.getHours(); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12; return h + ':' + String(d.getMinutes()).padStart(2, '0') + ' ' + ap; };
+const clockShort = t => clock(t).replace(' AM', 'a').replace(' PM', 'p');
+const dur = ms => { const m = Math.max(0, Math.round(ms / MIN)); if (m < 60) return m + ' MIN'; const h = Math.floor(m / 60), r = m % 60; return h + 'H' + (r ? ' ' + r + 'M' : ''); };
+const mmss = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const median = a => { if (!a.length) return 0; const b = a.slice().sort((x, y) => x - y), m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
+const dayName = t => ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][new Date(t).getDay()];
+const inQuiet = t => {
+  if (!S.settings.quiet) return false;
+  const m = new Date(t).getHours() * 60 + new Date(t).getMinutes();
+  const [a, b] = [S.settings.quietStart, S.settings.quietEnd].map(x => { const [h, mm] = x.split(':').map(Number); return h * 60 + mm; });
+  return a > b ? (m >= a || m < b) : (m >= a && m < b);
+};
+
+/* ---------------- native bridge ---------------- */
+const MH = window.webkit?.messageHandlers;
+const NATIVE = !!MH?.jotitNotify;
+const native = (op, body = {}) => { try { return Promise.resolve(MH.jotitNotify.postMessage({ op, ...body })); } catch (e) { return Promise.resolve(null); } };
+function haptic(kind = 'selection') {
+  if (!S.settings.haptics) return;
+  try { MH?.jotitHaptics?.postMessage(kind); } catch (e) {}
+  try { if (!MH) navigator.vibrate?.(kind === 'selection' ? 6 : 14); } catch (e) {}
+}
+
+/* ---------------- routines: effective start, gradual shifting ---------------- */
+// A routine may be shifting slowly from one time to another: 15 min every N days.
+function routineTime(r, day = now()) {
+  if (!r.shift) return r.time;
+  const { from, to, step = 15, every = 4, since } = r.shift;
+  const days = Math.max(0, Math.floor((at('12:00', day) - at('12:00', since)) / 864e5));
+  let f = at(from, day), tt = at(to, day);
+  // treat times after midnight as late night (e.g. 1:30 AM belongs to the evening before)
+  if (f - tt > 12 * 36e5) tt += 864e5; else if (tt - f > 12 * 36e5) f += 864e5;
+  const n = Math.floor(days / every), dir = Math.sign(tt - f), moved = Math.min(Math.abs(tt - f), n * step * MIN);
+  return hhmm(f + dir * moved);
+}
+const shiftStep = r => {
+  if (!r.shift) return null;
+  const { from, to, step = 15, every = 4, since } = r.shift;
+  let f = at(from), tt = at(to); if (Math.abs(f - tt) > 12 * 36e5) { if (f > tt) tt += 864e5; else f += 864e5; }
+  const total = Math.max(1, Math.ceil(Math.abs(tt - f) / (step * MIN)));
+  const days = Math.max(0, Math.floor((at('12:00') - at('12:00', since)) / 864e5));
+  return { i: Math.min(total, Math.floor(days / every) + 1), total, done: Math.floor(days / every) >= total };
+};
+const routineToday = (r, day = now()) => (r.days || [0, 1, 2, 3, 4, 5, 6]).includes(new Date(day).getDay());
+const routineMins = r => r.steps.reduce((a, s) => a + (+s.mins || 0), 0);
+const ranToday = r => S.runs.some(x => x.rid === r.id && x.day === dayKey() && x.finished);
+
+/* ---------------- "starts": what you need to begin next, with the backwards maths done ---------------- */
+function starts(from = now()) {
+  const out = [];
+  for (const e of S.events) {
+    if (e.at <= from - 30 * MIN || e.readied) continue;
+    const prep = +e.prep || 0, travel = +e.travel || 0, buf = +S.settings.buffer || 0;
+    const startBy = e.at - (prep + travel + buf) * MIN;
+    out.push({ kind: 'event', id: e.id, label: prep ? 'start getting ready' : travel ? 'head out' : 'start ' + e.name, name: e.name,
+      startBy, leaveBy: e.at - (travel + buf) * MIN, at: e.at, prep, travel, buf });
+  }
+  for (const r of S.routines) {
+    for (const d of [0, 1]) {
+      const day = from + d * 864e5;
+      if (!routineToday(r, day) || (d === 0 && ranToday(r))) continue;
+      const t = at(routineTime(r, day), day);
+      if (t < from - 60 * MIN) continue;
+      out.push({ kind: 'routine', id: r.id, label: 'start ' + r.name.toLowerCase(), name: r.name, startBy: t, at: r.doneBy ? at(r.doneBy, day) : t + routineMins(r) * MIN });
+    }
+  }
+  return out.sort((a, b) => a.startBy - b.startBy);
+}
+const nextStart = () => starts().find(s => s.startBy > now() - 15 * MIN) || null;
+const dueJots = () => S.jots.filter(j => !j.done && j.remindAt && j.remindAt <= now()).sort((a, b) => a.remindAt - b.remindAt);
+const openTodos = () => S.jots.filter(j => !j.done && j.kind !== 'idea');
+function suggestion(freeMs, skip = 0) {
+  const fits = openTodos().filter(j => (+j.est || 15) * MIN <= freeMs - 5 * MIN).sort((a, b) => (a.remindAt || a.created) - (b.remindAt || b.created));
+  return fits.length ? fits[skip % fits.length] : null;
+}
+
+/* ---------------- reminders: rebuilt from scratch on every change ---------------- */
+function buildSchedule() {
+  const out = [], set = S.settings, t0 = now(), horizon = t0 + 36 * 36e5, every = Math.max(1, +set.nudgeEvery || 3);
+  const add = (n) => { if (n.at > t0 + 5000 && n.at < horizon && !(n.soft && inQuiet(n.at))) out.push(n); };
+  const repeats = (base, count) => { for (let k = 1; k <= count; k++) add({ ...base, id: base.group + ':' + k, at: base.at + k * every * MIN, firm: k >= 2, body: base.again || base.body }); };
+  for (const s of starts(t0)) {
+    const when = s.kind === 'event' ? s.name + (set.showRealTime || !set.startNotAt ? ' at ' + clock(s.at) : '') : s.name;
+    const group = (s.kind === 'event' ? 'ev:' : 'rt:') + s.id + ':' + dayKey(s.startBy);
+    const head = s.label.charAt(0).toUpperCase() + s.label.slice(1);
+    if (set.headsUp > 0) add({ id: group + ':h', group, at: s.startBy - set.headsUp * MIN, title: 'In ' + set.headsUp + ' min: ' + s.label,
+      body: s.kind === 'event' ? (set.startNotAt && !set.showRealTime ? 'For ' + s.name + '. You don’t need to watch the clock.' : 'For ' + when + '.') : 'Routine · ' + s.name });
+    const base = { id: group + ':0', group, at: s.startBy, title: head + ' now', actions: true,
+      body: s.kind === 'event' ? (s.prep + s.travel ? (s.prep + s.travel) + ' min until ' + (s.travel ? 'you leave.' : 'it starts.') : when) : routineFirst(s.id),
+      again: s.kind === 'event' ? 'Still need to ' + s.label + '. Tap Done once you have.' : 'Still going? Tap Done when you’ve started.' };
+    add(base); repeats(base, 4);
+  }
+  for (const j of S.jots) {
+    if (j.done || !j.remindAt) continue;
+    const base = { id: 'jot:' + j.id + ':0', group: 'jot:' + j.id, at: j.remindAt, title: j.text.slice(0, 60), body: 'From your jots. Done, or snooze?', actions: true, soft: true, again: 'Still on your list: tap Done or Snooze.' };
+    add(base); repeats(base, 2);
+  }
+  // "Still waiting?" check-ins during free time before the next start
+  const nx = nextStart();
+  if (set.suggestGaps && set.waitingCheck && nx && S.restUntil < t0) {
+    for (let k = 1; k <= 3; k++) {
+      const t = t0 + k * 20 * MIN;
+      if (t > nx.startBy - (set.headsUp + 5) * MIN) break;
+      const free = nx.startBy - t, fit = suggestion(free);
+      add({ id: 'wait:' + k, group: 'wait', at: t, soft: true, title: 'Still waiting? ' + dur(free).toLowerCase() + ' free',
+        body: fit ? '“' + fit.text.slice(0, 40) + '” fits. Or rest on purpose.' : 'Rest on purpose, or one small thing.' });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at).slice(0, 60);
+}
+function routineFirst(id) { const r = S.routines.find(x => x.id === id); return r?.steps[0] ? 'First: ' + r.steps[0].name : 'Routine'; }
+let lastSig = '';
+function syncReminders() {
+  if (!NATIVE) return;
+  const list = buildSchedule(), sig = JSON.stringify(list);
+  if (sig === lastSig) return; lastSig = sig;
+  native('schedule', { items: list });
+}
+// done/snooze tapped on a notification (while the app was closed or open)
+function applyAction(group, action) {
+  if (!group) return;
+  const [kind, id] = group.split(':');
+  if (kind === 'jot') { const j = S.jots.find(x => x.id === id); if (j) { if (action === 'snooze') j.remindAt = now() + 10 * MIN; else j.done = now(); } }
+  if (kind === 'ev' && action !== 'snooze') { const e = S.events.find(x => x.id === id); if (e) e.readied = true; }
+  if (kind === 'rt' && action !== 'snooze') { const r = S.routines.find(x => x.id === id); if (r && !S.run) startRun(r, false); }
+  save(); render();
+}
+window.jotitAction = (group, action) => applyAction(group, action);
+
+/* ---------------- views ---------------- */
+const view = document.getElementById('view'), titleEl = document.getElementById('title'), toastEl = document.getElementById('toast');
+const stack = [{ s: 'home' }];
+const top = () => stack[stack.length - 1];
+function go(s, p = {}) { stack.push({ s, ...p }); haptic('selection'); render(true); }
+function back() { if (stack.length > 1) { stack.pop(); render(true); } }
+function home() { stack.length = 1; render(true); }
+function toast(t) { toastEl.textContent = t; toastEl.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => toastEl.classList.remove('on'), 1900); }
+
+const win = (title, body, right = '') => `<div class="win"><div class="wh"><span>${title}</span>${right ? `<span class="r">${right}</span>` : ''}</div><div class="wb">${body}</div></div>`;
+const btn = (label, act, arg = '', cls = '') => `<button class="btn ${cls}" data-f data-act="${act}" data-arg="${esc(arg)}">${label}</button>`;
+
+const SCREENS = {};
+const ACT = {};
+
+/* HOME */
+const APPS = [['TODAY', '◷', 'today'], ['JOT', '+', 'jot'], ['ROUTINES', '☰', 'routines'], ['FIND IT', '?', 'find'], ['PLANS', '▦', 'plans'], ['SETTINGS', '⚙', 'settings']];
+SCREENS.home = () => {
+  const due = dueJots()[0], nx = nextStart();
+  let label = 'NOW', text = 'Nothing scheduled. You’re free.';
+  if (S.run) { label = 'IN PROGRESS'; text = runRoutine()?.name + ' routine'; }
+  else if (due) { label = 'REMINDER'; text = due.text; }
+  else if (nx && nx.startBy > now()) { label = 'FREE FOR ' + dur(nx.startBy - now()); text = 'then ' + nx.label + ' at ' + clock(nx.startBy); }
+  else if (nx) { label = 'NOW'; text = nx.label.charAt(0).toUpperCase() + nx.label.slice(1); }
+  return { title: 'JOT-IT!', html: `
+    <button class="win wb" style="border:0;text-align:left;cursor:pointer" data-f data-act="open" data-arg="today"><span class="lab">${esc(label)}</span><span class="h1">${esc(text)}</span></button>
+    <div class="tiles">${APPS.map(([n, g, s]) => `<button class="tile${s === 'jot' ? ' y' : ''}" data-f data-act="open" data-arg="${s}"><i aria-hidden="true">${g}</i><b>${n}</b></button>`).join('')}</div>
+    ${S.jots.filter(j => !j.done && !j.remindAt).length ? `<div class="note">${S.jots.filter(j => !j.done && !j.remindAt).length} jots in your inbox</div>` : ''}` };
+};
+ACT.open = s => go(s);
+
+/* TODAY: free time shown forwards */
+SCREENS.today = (v) => {
+  const set = S.settings, nx = nextStart(), due = dueJots();
+  let out = '';
+  if (S.run) { const r = runRoutine(); out += win('IN PROGRESS', `<span class="h1">${esc(r?.name || 'Routine')}</span><div class="btns wide">${btn('CONTINUE', 'open', 'run', 'go')}</div>`); }
+  for (const j of due.slice(0, 2)) out += win('NOW', `<span class="h1">${esc(j.text)}</span><span class="s">Reminder from ${clock(j.remindAt)}</span><div class="btns">${btn('SNOOZE 10', 'snoozeJot', j.id)}${btn('DONE', 'doneJot', j.id, 'y')}</div>`);
+  if (nx && nx.startBy <= now()) {
+    out += win('NOW', `<span class="h1">${esc(nx.label.charAt(0).toUpperCase() + nx.label.slice(1))}</span>
+      <span class="t">${nx.kind === 'event' ? (nx.travel ? 'Leave by ' + clock(nx.leaveBy) : 'Starts ' + clock(nx.at)) + (set.showRealTime ? '' : '') : 'Be done by ' + clock(nx.at)}</span>
+      <div class="btns">${nx.kind === 'routine' ? btn('START', 'startRoutine', nx.id, 'go') : btn('DONE', 'readied', nx.id, 'y')}</div>`);
+  } else if (nx) {
+    const free = nx.startBy - now();
+    out += win('YOU’RE FREE FOR', `<span class="big">${dur(free)}</span><span class="t">then ${esc(nx.label)} at <span class="hl">${clock(nx.startBy)}</span>${set.showRealTime || !set.startNotAt ? ' <span class="dim">(' + esc(nx.name) + ' ' + clock(nx.at) + ')</span>' : ''}</span>`);
+    if (nx.kind === 'event') {
+      const total = nx.at - now(), seg = (a, b, c, l) => b > a ? `<div class="${c}" style="flex:${Math.max(1, b - a)}">${l}</div>` : '';
+      out += win('THE REST OF YOUR TIME', `<div class="tl" role="img" aria-label="Free until ${clock(nx.startBy)}, then get ready, then go">${seg(now(), nx.startBy, 'f', 'FREE')}${seg(nx.startBy, nx.leaveBy, 'r', 'READY')}${seg(nx.leaveBy, nx.at, 'g', 'GO')}</div>
+        <div class="row s"><span>now</span><span>${clockShort(nx.startBy)}</span>${nx.leaveBy < nx.at ? `<span>${clockShort(nx.leaveBy)}</span>` : ''}<span>${esc(nx.name.toLowerCase())}${set.showRealTime || !set.startNotAt ? ' ' + clockShort(nx.at) : ''}</span></div>`);
+      void total;
+    }
+    if (set.suggestGaps && free >= 15 * MIN) {
+      if (S.restUntil > now()) out += win('RESTING ON PURPOSE', `<span class="t">Enjoy it. I’ll ping you at ${clock(Math.min(S.restUntil, nx.startBy - set.headsUp * MIN))}.</span><div class="btns">${btn('STOP RESTING', 'unrest')}</div>`);
+      else {
+        const fit = suggestion(free, v.skip || 0);
+        out += win('THIS FITS IN YOUR FREE TIME', fit
+          ? `<div class="row"><span class="h1">${esc(fit.text)}</span><span class="s">~${+fit.est || 15} min</span></div><div class="btns wide">${btn('START IT NOW', 'startFocus', fit.id, 'go')}</div><div class="links">${btn2('OTHER IDEA', 'otherIdea')}${btn2('JUST REST', 'rest')}${btn2('FOCUS 25', 'focus25')}</div>`
+          : `<span class="t">Nothing on your list fits. Rest on purpose, or jot something down.</span><div class="links">${btn2('JOT SOMETHING', 'open', 'jot')}${btn2('JUST REST', 'rest')}${btn2('FOCUS 25', 'focus25')}</div>`);
+      }
+    }
+  } else if (!S.run && !due.length) {
+    out += win('NOW', `<span class="h1">Nothing scheduled.</span><span class="t">Add a plan and I’ll do the timing for you.</span><div class="btns">${btn('ADD A PLAN', 'newPlan', '', 'y')}</div>`);
+  }
+  out += leaveWin();
+  return { title: '◀ TODAY', html: out };
+};
+const btn2 = (label, act, arg = '') => `<button class="link" data-f data-act="${act}" data-arg="${esc(arg)}">${label}</button>`;
+function leaveWin() {
+  const L = S.leave; if (L.day !== dayKey()) { L.day = dayKey(); L.checked = []; }
+  const n = L.list.filter(x => L.checked.includes(x)).length;
+  return win('BEFORE YOU LEAVE', `<div class="list">${L.list.map(x => `<button class="li" data-f data-act="toggleLeave" data-arg="${esc(x)}"><span>${L.checked.includes(x) ? '[X]' : '[ ]'}</span><span>${esc(x)}</span></button>`).join('')}</div>`, n + '/' + L.list.length);
+}
+ACT.toggleLeave = x => { const c = S.leave.checked; S.leave.checked = c.includes(x) ? c.filter(y => y !== x) : [...c, x]; haptic(c.includes(x) ? 'selection' : 'confirm'); save(); render(); };
+ACT.doneJot = id => { const j = S.jots.find(x => x.id === id); if (j) { j.done = now(); haptic('success'); toast('DONE. NICE.'); save(); render(); } };
+ACT.snoozeJot = id => { const j = S.jots.find(x => x.id === id); if (j) { j.remindAt = now() + 10 * MIN; toast('ASKING AGAIN AT ' + clock(j.remindAt)); save(); render(); } };
+ACT.readied = id => { const e = S.events.find(x => x.id === id); if (e) { const st = starts().find(x => x.id === id); if (st) native('done', { group: 'ev:' + id + ':' + dayKey(st.startBy) }); e.readied = true; haptic('success'); toast('ON YOUR WAY');  save(); render(); } };
+ACT.otherIdea = () => { top().skip = (top().skip || 0) + 1; render(); };
+ACT.rest = () => { const nx = nextStart(); S.restUntil = nx ? nx.startBy - S.settings.headsUp * MIN : now() + 30 * MIN; toast('REST ON PURPOSE'); save(); render(); };
+ACT.unrest = () => { S.restUntil = 0; save(); render(); };
+ACT.startFocus = id => { const j = S.jots.find(x => x.id === id); S.focus = { jid: id, start: now(), mins: +j?.est || 15, text: j?.text || 'Focus' }; save(); go('focus'); };
+ACT.focus25 = () => { S.focus = { start: now(), mins: 25, text: 'Focus block' }; save(); go('focus'); };
+
+/* FOCUS: one thing, a timer, nothing else */
+SCREENS.focus = () => {
+  const f = S.focus; if (!f) return { title: '◀ FOCUS', html: '<div class="empty">Nothing running.</div>' };
+  const left = f.start + f.mins * MIN - now(), pct = Math.min(100, Math.max(0, 100 - left / (f.mins * MIN) * 100));
+  return { title: '◀ FOCUS', tick: 1000, html: `
+    <div class="pie" style="background:conic-gradient(#000 0 ${pct}%,#fff ${pct}% 100%)" role="img" aria-label="${mmss(left)} left"><div><b>${left > 0 ? mmss(left) : '0:00'}</b><span class="s">${left > 0 ? 'left' : 'time!'}</span></div></div>
+    <div class="win wb" style="text-align:center"><span class="h1">${esc(f.text)}</span><span class="s">Just this. Everything else can wait.</span></div>
+    <div class="btns wide">${btn('STOP', 'stopFocus')}${btn('DONE', 'doneFocus', '', 'go')}</div>` };
+};
+ACT.stopFocus = () => { S.focus = null; save(); back(); };
+ACT.doneFocus = () => { const f = S.focus; if (f?.jid) { const j = S.jots.find(x => x.id === f.jid); if (j) j.done = now(); } S.focus = null; haptic('success'); toast('DONE. NICE.'); save(); back(); };
+
+/* JOT: get it out of your head */
+const KINDS = [['todo', 'TO-DO'], ['idea', 'IDEA'], ['errand', 'ERRAND'], ['unsure', 'NOT SURE']];
+const WHENS = [['', 'NO REMINDER'], ['1h', 'IN 1 HOUR'], ['tonight', 'TONIGHT'], ['tomorrow', 'TOMORROW']];
+SCREENS.jot = (v) => {
+  v.kind ??= 'todo'; v.when ??= '';
+  const inbox = S.jots.filter(j => !j.done).sort((a, b) => b.created - a.created);
+  return { title: '◀ JOT', html: `
+    ${win('GET IT OUT OF YOUR HEAD', `<textarea class="in" id="jotText" data-f placeholder="call dentist about thursday…" aria-label="Your jot">${esc(v.draft || '')}</textarea>
+      <span class="lab">WHAT IS IT?</span><div class="chips">${KINDS.map(([k, l]) => `<button class="chip${v.kind === k ? ' on' : ''}" data-f data-act="jotKind" data-arg="${k}">${l}</button>`).join('')}</div>
+      <span class="lab">REMIND ME</span><div class="chips">${WHENS.map(([k, l]) => `<button class="chip${v.when === k ? ' on' : ''}" data-f data-act="jotWhen" data-arg="${k}">${l}</button>`).join('')}</div>
+      <div class="btns wide">${btn('SAVE', 'saveJot', '', 'go')}</div>`)}
+    ${win('INBOX', inbox.length ? `<div class="list">${inbox.map(j => `<button class="li" data-f data-act="openJot" data-arg="${j.id}"><span>${esc(j.text)}<span class="sub">${j.kind === 'unsure' ? 'not sure' : j.kind}${j.remindAt ? ' · ' + clock(j.remindAt) : ''}</span></span><span class="r">▶</span></button>`).join('')}</div>` : '<div class="empty">Empty. Nice and clear.</div>', inbox.length)}` };
+};
+const keepDraft = () => { const t = document.getElementById('jotText'); if (t) top().draft = t.value; };
+ACT.jotKind = k => { keepDraft(); top().kind = k; render(); };
+ACT.jotWhen = k => { keepDraft(); top().when = top().when === k ? '' : k; render(); };
+ACT.saveJot = () => {
+  keepDraft(); const v = top(), text = (v.draft || '').trim();
+  if (!text) { toast('TYPE SOMETHING FIRST'); document.getElementById('jotText')?.focus(); return; }
+  const remindAt = v.when === '1h' ? now() + 60 * MIN : v.when === 'tonight' ? Math.max(at('20:00'), now() + 30 * MIN) : v.when === 'tomorrow' ? at('09:00', now() + 864e5) : 0;
+  S.jots.push({ id: uid(), text, kind: v.kind, created: now(), remindAt, est: 15, done: 0 });
+  v.draft = ''; v.when = ''; haptic('success'); toast(remindAt ? 'SAVED · REMINDING ' + clock(remindAt) : 'SAVED TO INBOX'); save(); render();
+};
+ACT.openJot = id => go('jotItem', { id });
+SCREENS.jotItem = (v) => {
+  const j = S.jots.find(x => x.id === v.id); if (!j) return { title: '◀ JOT', html: '<div class="empty">Gone.</div>' };
+  return { title: '◀ JOT', html: `
+    ${win(j.kind === 'unsure' ? 'NOT SURE' : j.kind.toUpperCase(), `<span class="h1">${esc(j.text)}</span><span class="s">Jotted ${dayName(j.created)} ${clock(j.created)}${j.remindAt ? ' · reminder ' + clock(j.remindAt) : ''}</span>`)}
+    ${win('ABOUT HOW LONG?', `<div class="chips">${[5, 15, 30, 60].map(m => `<button class="chip${(+j.est || 15) === m ? ' on' : ''}" data-f data-act="jotEst" data-arg="${m}">${m} MIN</button>`).join('')}</div><span class="s">Helps me suggest it when it fits your free time.</span>`)}
+    <div class="btns wide">${btn('DELETE', 'delJot', j.id)}${btn('REMIND 1H', 'jotLater', j.id)}${btn('DONE', 'doneJotBack', j.id, 'go')}</div>` };
+};
+ACT.jotEst = m => { const j = S.jots.find(x => x.id === top().id); if (j) { j.est = +m; save(); render(); } };
+ACT.delJot = id => { S.jots = S.jots.filter(x => x.id !== id); toast('DELETED'); save(); back(); };
+ACT.jotLater = id => { const j = S.jots.find(x => x.id === id); if (j) { j.remindAt = now() + 60 * MIN; toast('REMINDING ' + clock(j.remindAt)); save(); back(); } };
+ACT.doneJotBack = id => { ACT.doneJot(id); back(); };
+
+/* FIND IT */
+SCREENS.find = (v) => {
+  const q = (v.q || '').toLowerCase(), items = S.items.filter(i => !q || (i.name + ' ' + i.where).toLowerCase().includes(q)).sort((a, b) => b.at - a.at);
+  return { title: '◀ FIND IT', html: `
+    ${win('WHERE DID I PUT…', `<input class="in" id="findQ" data-f type="search" value="${esc(v.q || '')}" placeholder="keys" aria-label="Search">
+      <div class="list">${items.length ? items.map(i => `<button class="li" data-f data-act="editItem" data-arg="${i.id}"><span>${esc(i.name)}<span class="sub">${esc(i.where)}</span></span><span class="r">${ago(i.at)}</span></button>`).join('') : `<div class="empty">${S.items.length ? 'Nothing matches.' : 'Nothing noted yet. Next time you put something down, tell me where.'}</div>`}</div>`)}
+    <div class="btns wide">${btn('I JUST PUT SOMETHING DOWN', 'newItem', '', 'go')}</div>` };
+};
+const ago = t => { const m = (now() - t) / MIN; return m < 2 ? 'just now' : m < 60 ? Math.round(m) + ' min ago' : m < 1440 ? 'today' : m < 2880 ? 'yesterday' : Math.round(m / 1440) + ' days ago'; };
+ACT.newItem = () => go('itemEdit', {});
+ACT.editItem = id => go('itemEdit', { id });
+SCREENS.itemEdit = (v) => {
+  const i = S.items.find(x => x.id === v.id) || {};
+  return { title: '◀ FIND IT', html: `
+    ${win(v.id ? 'MOVED IT?' : 'PUT SOMETHING DOWN', `<label class="field"><span class="lab">WHAT</span><input class="in" id="itName" data-f value="${esc(i.name || '')}" placeholder="Keys"></label>
+      <label class="field"><span class="lab">WHERE</span><input class="in" id="itWhere" data-f value="${esc(i.where || '')}" placeholder="Hook by the front door"></label>
+      <div class="btns wide">${v.id ? btn('DELETE', 'delItem', v.id) : ''}${btn('SAVE', 'saveItem', '', 'go')}</div>`)}` };
+};
+ACT.saveItem = () => {
+  const name = document.getElementById('itName').value.trim(), where = document.getElementById('itWhere').value.trim();
+  if (!name || !where) { toast('WHAT + WHERE, PLEASE'); return; }
+  const id = top().id, same = S.items.find(x => x.id === id) || S.items.find(x => x.name.toLowerCase() === name.toLowerCase());
+  if (same) Object.assign(same, { name, where, at: now() }); else S.items.push({ id: uid(), name, where, at: now() });
+  haptic('success'); toast('GOT IT: ' + name.toUpperCase()); save(); back();
+};
+ACT.delItem = id => { S.items = S.items.filter(x => x.id !== id); save(); back(); };
+
+/* PLANS: things with a time. You tell me when; I work out when to start. */
+SCREENS.plans = () => {
+  const list = S.events.filter(e => e.at > now() - 30 * MIN).sort((a, b) => a.at - b.at);
+  return { title: '◀ PLANS', html: `
+    ${win('COMING UP', list.length ? `<div class="list">${list.map(e => { const s = starts().find(x => x.id === e.id); return `<button class="li" data-f data-act="editPlan" data-arg="${e.id}"><span>${esc(e.name)}<span class="sub">${dayName(e.at)} · start by ${s ? clock(s.startBy) : '—'}</span></span><span class="r">${clock(e.at)}</span></button>`; }).join('')}</div>` : '<div class="empty">No plans yet.</div>')}
+    <div class="btns wide">${btn('ADD A PLAN', 'newPlan', '', 'go')}</div>` };
+};
+ACT.newPlan = () => go('planEdit', {});
+ACT.editPlan = id => go('planEdit', { id });
+const localInput = t => { const d = new Date(t - new Date(t).getTimezoneOffset() * MIN); return d.toISOString().slice(0, 16); };
+SCREENS.planEdit = (v) => {
+  const e = S.events.find(x => x.id === v.id) || { name: '', at: Math.ceil((now() + 2 * 36e5) / (15 * MIN)) * 15 * MIN, prep: 20, travel: 15 };
+  v.prep ??= e.prep; v.travel ??= e.travel;
+  const opt = (k, vals) => `<div class="chips">${vals.map(m => `<button class="chip${+v[k] === m ? ' on' : ''}" data-f data-act="planOpt" data-arg="${k}:${m}">${m ? m + ' MIN' : 'NONE'}</button>`).join('')}</div>`;
+  return { title: '◀ PLANS', html: `
+    ${win(v.id ? 'EDIT PLAN' : 'NEW PLAN', `<label class="field"><span class="lab">WHAT</span><input class="in" id="plName" data-f value="${esc(v.name ?? e.name)}" placeholder="Class"></label>
+      <label class="field"><span class="lab">WHEN IT STARTS</span><input class="in" id="plAt" data-f type="datetime-local" value="${v.at ?? localInput(e.at)}"></label>
+      <span class="lab">GETTING READY TAKES</span>${opt('prep', [0, 10, 20, 30, 45])}
+      <span class="lab">TRAVEL</span>${opt('travel', [0, 10, 15, 30, 45])}
+      <div class="btns wide">${v.id ? btn('DELETE', 'delPlan', v.id) : ''}${btn('SAVE', 'savePlan', '', 'go')}</div>`)}
+    <div class="note">I’ll tell you when to start. You won’t need to watch the clock.</div>` };
+};
+ACT.planOpt = a => { const v = top(); v.name = document.getElementById('plName').value; v.at = document.getElementById('plAt').value; const [k, m] = a.split(':'); v[k] = +m; render(); };
+ACT.savePlan = () => {
+  const v = top(), name = document.getElementById('plName').value.trim(), t = new Date(document.getElementById('plAt').value).getTime();
+  if (!name || !t) { toast('NAME + TIME, PLEASE'); return; }
+  const e = S.events.find(x => x.id === v.id);
+  const data = { name, at: t, prep: +v.prep || 0, travel: +v.travel || 0, readied: false };
+  if (e) Object.assign(e, data); else S.events.push({ id: uid(), ...data });
+  const s = starts().find(x => x.name === name && Math.abs(x.at - t) < 1000);
+  haptic('success'); toast(s ? 'START AT ' + clock(s.startBy) : 'SAVED'); save(); back();
+};
+ACT.delPlan = id => { S.events = S.events.filter(x => x.id !== id); save(); back(); };
+
+/* ROUTINES */
+const TEMPLATES = {
+  MORNING: { name: 'Morning', time: '07:30', doneBy: '08:15', steps: [['Meds + water', 2], ['Shower', 10], ['Brush teeth', 3], ['Get dressed', 6], ['Breakfast', 12], ['Pack bag', 4]] },
+  NIGHT: { name: 'Night', time: '22:30', doneBy: '23:15', steps: [['Phone on charger', 1], ['Set out clothes', 5], ['Brush teeth', 3], ['Meds', 1], ['Lights out', 1]] },
+  LEAVING: { name: 'Leaving', time: '08:30', doneBy: '08:45', steps: [['Bag packed', 3], ['Keys, wallet, phone', 2], ['Shoes + jacket', 4], ['Lock up', 1]] },
+  MEDS: { name: 'Meds', time: '09:00', doneBy: '09:05', steps: [['Take meds + water', 2]] },
+  BLANK: { name: 'My routine', time: '09:00', doneBy: '', steps: [['First step', 5]] }
+};
+SCREENS.routines = () => ({ title: '◀ ROUTINES', html: `
+  ${win('YOUR ROUTINES', S.routines.length ? `<div class="list">${S.routines.map(r => `<button class="li" data-f data-act="openRoutine" data-arg="${r.id}"><span>${esc(r.name)}<span class="sub">${clock(at(routineTime(r)))} · ${routineMins(r)} min${ranToday(r) ? ' · done today' : ''}${suggestionsFor(r).length ? ' · ★ tip' : ''}</span></span><span class="r">▶</span></button>`).join('')}</div>` : '<div class="empty">None yet. Start with a template, it takes 30 seconds.</div>')}
+  <div class="btns wide">${btn('NEW ROUTINE', 'newRoutine', '', 'go')}</div>` });
+ACT.newRoutine = () => go('routineEdit', { tpl: 'MORNING' });
+ACT.openRoutine = id => go('routine', { id });
+SCREENS.routineEdit = (v) => {
+  if (!v.draft) {
+    const r = S.routines.find(x => x.id === v.id), t = TEMPLATES[v.tpl] || TEMPLATES.MORNING;
+    v.draft = r ? structuredClone(r) : { name: t.name, time: t.time, doneBy: t.doneBy, days: [0, 1, 2, 3, 4, 5, 6], steps: t.steps.map(([name, mins]) => ({ name, mins })), shift: null };
+  }
+  const d = v.draft;
+  return { title: '◀ ' + (v.id ? 'EDIT' : 'NEW') + ' ROUTINE', html: `
+    ${v.id ? '' : win('1 · START FROM', `<div class="chips">${Object.keys(TEMPLATES).map(k => `<button class="chip${v.tpl === k ? ' on' : ''}" data-f data-act="rtTpl" data-arg="${k}">${k}</button>`).join('')}</div>`)}
+    ${win((v.id ? '' : '2 · ') + 'WHEN', `<label class="field"><span class="lab">NAME</span><input class="in" id="rtName" data-f value="${esc(d.name)}"></label>
+      <div class="row"><label class="field" style="flex:1"><span class="lab">START AT</span><input class="in" id="rtTime" data-f type="time" value="${d.time}"></label><label class="field" style="flex:1"><span class="lab">DONE BY</span><input class="in" id="rtDone" data-f type="time" value="${d.doneBy || ''}"></label></div>
+      <span class="lab">DAYS</span><div class="chips">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((l, i) => `<button class="chip${d.days.includes(i) ? ' on' : ''}" data-f data-act="rtDay" data-arg="${i}" aria-label="${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][i]}">${l}</button>`).join('')}</div>`)}
+    ${win((v.id ? '' : '3 · ') + 'STEPS', `${d.steps.map((s, i) => `<div class="row"><input class="in" data-f data-step="${i}" value="${esc(s.name)}" aria-label="Step ${i + 1}" style="flex:1"><button class="chip" data-f data-act="rtMins" data-arg="${i}" style="width:66px">${s.mins} MIN</button><button class="chip" data-f data-act="rtDel" data-arg="${i}" aria-label="Remove step">X</button></div>`).join('')}
+      <button class="link" data-f data-act="rtAdd">+ ADD STEP</button>`, routineMins(d) + ' MIN')}
+    ${win('WANT TO CHANGE THIS TIME?', d.shift
+      ? `<span class="t">Moving slowly from <b style="font-weight:400" class="hl">${clock(at(d.shift.from))}</b> to <b style="font-weight:400" class="hl">${clock(at(d.shift.to))}</b>, 15 min every 4 days.</span><div class="btns">${btn('STOP SHIFTING', 'rtShiftOff')}</div>`
+      : `<span class="s">Set START AT to where you are now, then pick where you want to be. I’ll move it 15 min every 4 days.</span><div class="row"><input class="in" id="rtGoal" data-f type="time" value="" aria-label="Goal time" style="flex:1"><button class="btn" data-f data-act="rtShift">SHIFT SLOWLY</button></div>`)}
+    <div class="btns wide">${v.id ? btn('DELETE', 'delRoutine', v.id) : ''}${btn(v.id ? 'SAVE' : 'START TOMORROW', 'saveRoutine', '', 'go')}</div>
+    <div class="note">Times are a first guess. Jot-It! learns your real timing.</div>` };
+};
+const readRoutineForm = () => {
+  const d = top().draft; if (!d) return;
+  d.name = document.getElementById('rtName')?.value || d.name; d.time = document.getElementById('rtTime')?.value || d.time; d.doneBy = document.getElementById('rtDone')?.value ?? d.doneBy;
+  document.querySelectorAll('[data-step]').forEach(el => { const s = d.steps[+el.dataset.step]; if (s) s.name = el.value; });
+};
+ACT.rtTpl = k => { const v = top(); v.tpl = k; v.draft = null; render(); };
+ACT.rtDay = i => { readRoutineForm(); const d = top().draft; i = +i; d.days = d.days.includes(i) ? d.days.filter(x => x !== i) : [...d.days, i].sort(); render(); };
+ACT.rtMins = i => { readRoutineForm(); const s = top().draft.steps[+i], opts = [1, 2, 3, 5, 10, 15, 20, 30]; s.mins = opts[(opts.indexOf(+s.mins) + 1) % opts.length]; render(); };
+ACT.rtDel = i => { readRoutineForm(); const d = top().draft; if (d.steps.length > 1) d.steps.splice(+i, 1); render(); };
+ACT.rtAdd = () => { readRoutineForm(); top().draft.steps.push({ name: 'New step', mins: 5 }); render(); };
+ACT.rtShift = () => { readRoutineForm(); const g = document.getElementById('rtGoal').value, d = top().draft; if (!g) { toast('PICK A GOAL TIME'); return; } d.shift = { from: d.time, to: g, step: 15, every: 4, since: now() }; render(); };
+ACT.rtShiftOff = () => { readRoutineForm(); const d = top().draft; d.time = routineTime(d); d.shift = null; render(); };
+ACT.saveRoutine = () => {
+  readRoutineForm(); const v = top(), d = v.draft;
+  if (!d.name.trim() || !d.steps.length) { toast('NAME + A STEP, PLEASE'); return; }
+  d.steps = d.steps.filter(s => s.name.trim());
+  if (v.id) Object.assign(S.routines.find(x => x.id === v.id), d); else S.routines.push({ ...d, id: uid(), created: now() });
+  haptic('success'); toast('SAVED'); save(); back();
+};
+ACT.delRoutine = id => { S.routines = S.routines.filter(x => x.id !== id); save(); stack.length = 2; render(true); };
+
+/* learning: compare what you set with what you actually do */
+function suggestionsFor(r) {
+  const runs = S.runs.filter(x => x.rid === r.id && x.finished).slice(-14), out = [];
+  if (runs.length < 3) return out;
+  if (!r.shift) {
+    const lates = runs.map(x => (x.start - at(r.time, x.start)) / MIN).filter(m => Math.abs(m) < 180), m = median(lates);
+    if (Math.abs(m) >= 8) { const t = hhmm(at(r.time) + Math.round((m - 5) / 5) * 5 * MIN); out.push({ key: r.id + ':time:' + t, text: `You usually start around ${clock(at(r.time) + m * MIN)}, not ${clock(at(r.time))}. Move it to ${clock(at(t))}?`, apply: () => { r.time = t; } }); }
+  }
+  r.steps.forEach((s, i) => {
+    const took = runs.map(x => x.took?.[i]).filter(x => x > 0).map(x => x / MIN), m = median(took);
+    if (took.length >= 3 && Math.abs(m - s.mins) >= 2 && Math.abs(m - s.mins) / Math.max(1, s.mins) >= .4) {
+      const nm = Math.max(1, Math.round(m)); out.push({ key: r.id + ':step:' + i + ':' + nm, text: `${s.name} takes you ~${nm} min, not ${s.mins}. Update it so your "done by" stays real?`, apply: () => { s.mins = nm; } });
+    }
+    const byDay = {}; runs.forEach(x => { if (x.skipped?.includes(i)) byDay[new Date(x.start).getDay()] = (byDay[new Date(x.start).getDay()] || 0) + 1; });
+    for (const [dd, n] of Object.entries(byDay)) if (n >= 2) out.push({ key: r.id + ':skip:' + i + ':' + dd, text: `You skip ${s.name} on ${['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'][dd]}. Leave it off those days?`, apply: () => { s.off = [...(s.off || []), +dd]; } });
+  });
+  return out.filter(x => !S.dismissed.includes(x.key));
+}
+SCREENS.routine = (v) => {
+  const r = S.routines.find(x => x.id === v.id); if (!r) return { title: '◀ ROUTINES', html: '<div class="empty">Gone.</div>' };
+  const tips = suggestionsFor(r), st = shiftStep(r), runs = S.runs.filter(x => x.rid === r.id && x.finished).length;
+  v.tips = tips;
+  return { title: '◀ ' + r.name.toUpperCase(), html: `
+    ${win('TODAY', `<div class="row"><span class="h1">${clock(at(routineTime(r)))}</span><span class="t">${routineMins(r)} min${r.doneBy ? ' · done by ' + clock(at(r.doneBy)) : ''}</span></div>
+      <div class="btns wide">${btn('EDIT', 'editRoutine', r.id)}${btn(S.run?.rid === r.id ? 'CONTINUE' : 'START NOW', 'startRoutine', r.id, 'go')}</div>`, ranToday(r) ? 'DONE TODAY' : '')}
+    ${st ? win('SHIFTING SLOWLY', `<span class="t">${clock(at(r.shift.from))} ▶▶ ${clock(at(r.shift.to))}</span><div style="display:flex;align-items:flex-end;gap:4px;height:60px">${Array.from({ length: st.total }, (_, k) => `<div style="flex:1;height:${10 + 50 * (k + 1) / st.total}px;background:${k + 1 < st.i ? '#000' : k + 1 === st.i ? 'var(--accent)' : '#fff'};box-shadow:inset 0 0 0 2px #000"></div>`).join('')}</div><span class="s">Step ${st.i} of ${st.total}. A missed day just repeats the step. Nothing resets.</span>`) : ''}
+    ${tips.length ? `<span class="lab" style="background:#fff;align-self:flex-start;padding:2px 4px">JOT-IT! NOTICED</span>` + tips.map((t, i) => `<div class="win wb"><span class="t">${esc(t.text)}</span><div class="btns">${btn('NO', 'tipNo', i)}${btn('YES', 'tipYes', i, 'y')}</div></div>`).join('') : win('LEARNING', `<span class="t">${runs < 3 ? `Run it ${3 - runs} more time${3 - runs === 1 ? '' : 's'} and I’ll start noticing your real timing.` : 'Your times look right. Nothing to change.'}</span>`)}
+    ${win('STEPS', `<div class="list">${r.steps.map(s => `<div class="li"><span>${esc(s.name)}</span><span class="r">${s.mins} min</span></div>`).join('')}</div>`)}` };
+};
+ACT.editRoutine = id => go('routineEdit', { id });
+ACT.tipYes = i => { const t = top().tips?.[+i]; if (t) { t.apply(); S.dismissed.push(t.key); haptic('success'); toast('UPDATED'); save(); render(); } };
+ACT.tipNo = i => { const t = top().tips?.[+i]; if (t) { S.dismissed.push(t.key); save(); render(); } };
+
+/* RUN a routine: one step at a time with a visual timer */
+const runRoutine = () => S.run && S.routines.find(x => x.id === S.run.rid);
+function startRun(r, open = true) {
+  if (!S.run || S.run.rid !== r.id) S.run = { rid: r.id, start: now(), step: 0, stepStart: now(), took: [], skipped: [] };
+  native('done', { group: 'rt:' + r.id + ':' + dayKey() });
+  save(); if (open) go('run');
+}
+ACT.startRoutine = id => { const r = S.routines.find(x => x.id === id); if (r) startRun(r); };
+SCREENS.run = () => {
+  const r = runRoutine(); if (!r) return { title: '◀ ROUTINE', html: '<div class="empty">Nothing running.</div>' };
+  const R = S.run, todays = r.steps.map((s, i) => ({ ...s, i })).filter(s => !(s.off || []).includes(new Date().getDay()));
+  const cur = todays[R.step]; if (!cur) return { title: '◀ ROUTINE', html: '' };
+  const left = R.stepStart + cur.mins * MIN - now(), pct = Math.min(100, Math.max(0, 100 - left / (cur.mins * MIN) * 100));
+  const remaining = todays.slice(R.step).reduce((a, s) => a + s.mins, 0) * MIN, finish = now() + Math.max(0, left) + remaining - cur.mins * MIN;
+  let target = r.doneBy ? at(r.doneBy, R.start) : 0;
+  if (target && target < R.start - 60 * MIN) target += 864e5;            // "done by" after midnight
+  if (target && target - R.start > 6 * 36e5) target = 0;                  // running it at another time of day: no deadline
+  const late = target ? Math.round((finish - target) / MIN) : 0;
+  return { title: '◀ ' + r.name.toUpperCase(), tick: 1000, html: `
+    <span class="lab" style="text-align:center;background:#fff;align-self:center;padding:2px 6px">STEP ${R.step + 1} OF ${todays.length}</span>
+    <div class="pie" style="background:conic-gradient(#000 0 ${pct}%,#fff ${pct}% 100%)" role="img" aria-label="${mmss(left)} left on this step"><div><b>${left > 0 ? mmss(left) : '+' + mmss(-left)}</b><span class="s">${left > 0 ? 'left' : 'over'}</span></div></div>
+    <div class="win wb" style="text-align:center"><span class="h1">${esc(cur.name)}</span></div>
+    <div class="btns wide">${btn('SKIP', 'runSkip')}${btn('DONE', 'runDone', '', 'go')}</div>
+    ${win('NEXT', `<div class="list">${todays.slice(R.step + 1).map(s => `<div class="li"><span>${esc(s.name)}</span><span class="r">${s.mins} min</span></div>`).join('') || '<div class="empty">That’s the last one.</div>'}</div>`)}
+    ${target ? `<div class="note">${late > 1 ? 'About ' + late + ' min behind. Skip something?' : 'Done by ' + clock(target) + ' · on track ✓'}</div>` : ''}` };
+};
+function runNext(skipped) {
+  const r = runRoutine(), R = S.run; if (!r) return;
+  const todays = r.steps.map((s, i) => ({ ...s, i })).filter(s => !(s.off || []).includes(new Date().getDay())), cur = todays[R.step];
+  if (skipped) R.skipped.push(cur.i); else R.took[cur.i] = now() - R.stepStart;
+  R.step++; R.stepStart = now(); haptic(skipped ? 'selection' : 'confirm');
+  if (R.step >= todays.length) {
+    S.runs.push({ rid: r.id, day: dayKey(), start: R.start, end: now(), took: R.took, skipped: R.skipped, finished: true });
+    S.runs = S.runs.slice(-300); S.run = null; haptic('success'); toast(r.name.toUpperCase() + ' DONE. NICE.'); save(); back(); return;
+  }
+  save(); render();
+}
+ACT.runDone = () => runNext(false);
+ACT.runSkip = () => runNext(true);
+
+/* SETTINGS */
+SCREENS.settings = () => {
+  const s = S.settings, tog = (k, label) => `<div class="row" style="align-items:center"><span class="t" style="flex:1">${label}</span><button class="tog${s[k] ? ' on' : ''}" data-f data-act="tog" data-arg="${k}" aria-pressed="${!!s[k]}">${s[k] ? 'ON' : 'OFF'}</button></div>`;
+  const cyc = (k, label, unit = ' min') => `<div class="row" style="align-items:center"><span class="t" style="flex:1">${label}</span><button class="chip on" data-f data-act="cyc" data-arg="${k}" style="min-width:76px">${s[k]}${unit}</button></div>`;
+  return { title: '◀ SETTINGS', html: `
+    ${win('INSTEAD OF', `<span class="t strike">Class at 3:00 PM</span><span class="lab">JOT-IT! SAYS</span><span class="t">Free until 2:15. Then get ready. I’ll ping you.</span>`)}
+    ${win('HOW I SHOW TIME', [tog('startNotAt', 'Say when to START, not when it is'), tog('showFree', 'Show free time left, not a countdown'), tog('suggestGaps', 'Suggest one thing for gaps over 15 min'), tog('waitingCheck', 'Check in if I’ve been "just waiting" for 20 min'), tog('showRealTime', 'Show the real event time too')].join(''))}
+    ${win('REMINDERS', [cyc('buffer', 'Buffer before anything'), cyc('headsUp', 'Heads-up before'), cyc('nudgeEvery', 'Ask again every'), tog('quiet', 'Quiet hours 11:30p–7a (gentle ones wait)'), tog('haptics', 'Haptic clicks')].join('') + `<div class="btns">${btn(NATIVE ? 'SEND A TEST' : 'NEEDS THE IPHONE APP', 'testNotify')}</div>`)}
+    ${win('BEFORE YOU LEAVE LIST', `<textarea class="in" id="leaveList" data-f aria-label="Before you leave list, one per line">${esc(S.leave.list.join('\n'))}</textarea><div class="btns">${btn('SAVE LIST', 'saveLeave')}</div>`)}
+    ${win('LOOK', `<span class="lab">SCREEN</span><div class="chips">${['#b4b4b4', '#9fb0d8', '#c7b0dc', '#b7cfa6'].map(c => `<button class="chip${s.ink === c ? ' on' : ''}" data-f data-act="ink" data-arg="${c}" style="box-shadow:inset 0 0 0 2px #000,inset 0 0 0 8px ${c}" aria-label="Screen tint ${c}">${s.ink === c ? '✓' : '&nbsp;'}</button>`).join('')}</div>
+      <span class="lab">HIGHLIGHT</span><div class="chips">${['#ffd23f', '#7fe0c4', '#ff9f80', '#9fc4ff'].map(c => `<button class="chip${s.accent === c ? ' on' : ''}" data-f data-act="accent" data-arg="${c}" style="background:${c};color:#000" aria-label="Highlight ${c}">${s.accent === c ? '✓' : '&nbsp;'}</button>`).join('')}</div>`)}
+    <div class="note">Jot-It! · saved on this device only</div>` };
+};
+const CYCLES = { buffer: [0, 5, 10, 15, 20], headsUp: [0, 5, 10, 15], nudgeEvery: [2, 3, 5, 10] };
+ACT.tog = k => { S.settings[k] = !S.settings[k]; save(); render(); };
+ACT.cyc = k => { const o = CYCLES[k]; S.settings[k] = o[(o.indexOf(+S.settings[k]) + 1) % o.length]; save(); render(); };
+ACT.ink = c => { S.settings.ink = c; applyLook(); save(); render(); };
+ACT.accent = c => { S.settings.accent = c; applyLook(); save(); render(); };
+ACT.saveLeave = () => { S.leave.list = document.getElementById('leaveList').value.split('\n').map(x => x.trim()).filter(Boolean).slice(0, 12); S.leave.checked = S.leave.checked.filter(x => S.leave.list.includes(x)); toast('SAVED'); save(); render(); };
+ACT.testNotify = () => { if (!NATIVE) { toast('REMINDERS NEED THE IPHONE APP'); return; } native('test'); toast('TEST IN 5 SECONDS'); };
+function applyLook() { document.documentElement.style.setProperty('--ink', S.settings.ink); document.documentElement.style.setProperty('--accent', S.settings.accent); }
+
+/* ---------------- render + focus ---------------- */
+let focusIdx = 0, tickT = 0;
+function render(nav) {
+  const v = top(), out = (SCREENS[v.s] || SCREENS.home)(v);
+  const keep = nav ? null : { id: document.activeElement?.id, scroll: view.scrollTop };
+  titleEl.textContent = out.title;
+  view.innerHTML = out.html;
+  if (nav) { view.scrollTop = 0; focusIdx = v.focus ?? 0; } else { view.scrollTop = keep.scroll; if (keep.id) document.getElementById(keep.id)?.focus({ preventScroll: true }); }
+  if (!document.activeElement?.matches('input,textarea')) document.body.classList.remove('typing');   // a focused field may have just been removed
+  markFocus(false);
+  clearTimeout(tickT);
+  if (out.tick || ['today', 'home'].includes(v.s)) tickT = setTimeout(() => { if (!document.body.classList.contains('typing')) render(); }, out.tick || 20000);
+}
+const focusables = () => [...view.querySelectorAll('[data-f]')];
+function markFocus(scroll = true) {
+  const f = focusables(); view.querySelectorAll('.foc').forEach(e => e.classList.remove('foc'));
+  if (!f.length || !padUsed) return;
+  focusIdx = Math.max(0, Math.min(f.length - 1, focusIdx)); top().focus = focusIdx;
+  f[focusIdx].classList.add('foc'); if (scroll) f[focusIdx].scrollIntoView({ block: 'nearest' });
+}
+// spatial navigation: pick the nearest focusable in the pushed direction
+function move(dir) {
+  padUsed = true;
+  const f = focusables(); if (!f.length) return;
+  const cur = f[focusIdx]?.getBoundingClientRect(); if (!cur) { focusIdx = 0; markFocus(); return; }
+  const cx = cur.left + cur.width / 2, cy = cur.top + cur.height / 2;
+  let best = -1, bestScore = Infinity;
+  f.forEach((el, i) => {
+    if (i === focusIdx) return;
+    const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, dx = x - cx, dy = y - cy;
+    const along = dir === 'up' ? -dy : dir === 'down' ? dy : dir === 'left' ? -dx : dx, across = dir === 'up' || dir === 'down' ? Math.abs(dx) : Math.abs(dy);
+    if (along <= 2) return;
+    const score = along + across * 2.2;
+    if (score < bestScore) { bestScore = score; best = i; }
+  });
+  if (best < 0 && (dir === 'down' || dir === 'right')) best = Math.min(f.length - 1, focusIdx + 1);
+  if (best < 0 && (dir === 'up' || dir === 'left')) best = Math.max(0, focusIdx - 1);
+  if (best !== focusIdx) { focusIdx = best; haptic('selection'); }
+  markFocus();
+}
+function press() {
+  padUsed = true;
+  const el = focusables()[focusIdx]; if (!el) return;
+  haptic('confirm');
+  if (el.matches('input,textarea')) { el.focus(); return; }
+  el.click();
+}
+let padUsed = false;
+
+/* clicks anywhere */
+view.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const f = focusables().indexOf(el); if (f >= 0) focusIdx = f;
+  ACT[el.dataset.act]?.(el.dataset.arg);
+});
+view.addEventListener('input', e => { if (e.target.id === 'findQ') { top().q = e.target.value; const p = e.target.selectionStart; render(); const q = document.getElementById('findQ'); q?.focus(); q?.setSelectionRange(p, p); } });
+document.addEventListener('focusin', e => { if (e.target.matches('input,textarea')) document.body.classList.add('typing'); });
+document.addEventListener('focusout', () => setTimeout(() => { if (!document.activeElement?.matches('input,textarea')) document.body.classList.remove('typing'); }, 50));
+
+/* the trackpad: push a direction to move, press to pick; keep pushing to repeat */
+const pad = document.getElementById('pad');
+let pStart = null, holdT = 0, repT = 0, repeated = false;
+const nudge = c => { pad.className = c; clearTimeout(nudge.t); nudge.t = setTimeout(() => pad.className = '', 110); };
+const dirAt = (e, s) => {
+  const r = pad.getBoundingClientRect(), px = (e.clientX - r.left) / r.width - .5, py = (e.clientY - r.top) / r.height - .5;
+  let vx = e.clientX - s.x, vy = e.clientY - s.y;
+  if (Math.hypot(vx, vy) < 8) { if (Math.max(Math.abs(px), Math.abs(py)) < .26) return ''; vx = px; vy = py; }
+  return Math.abs(vx) > Math.abs(vy) ? (vx > 0 ? 'right' : 'left') : (vy > 0 ? 'down' : 'up');
+};
+pad.addEventListener('pointerdown', e => {
+  e.preventDefault(); pStart = { x: e.clientX, y: e.clientY, e }; repeated = false; pad.setPointerCapture?.(e.pointerId);
+  clearTimeout(holdT); clearInterval(repT);
+  holdT = setTimeout(() => {
+    const d = dirAt(pStart.e, pStart); if (!d) return;
+    repeated = true; let n = 0;
+    repT = setInterval(() => { move(d); nudge(d); if (++n === 6) { clearInterval(repT); repT = setInterval(() => { move(d); nudge(d); }, 80); } }, 160);
+  }, 380);
+});
+pad.addEventListener('pointermove', e => { if (pStart) pStart.e = e; });
+const endPad = e => {
+  clearTimeout(holdT); clearInterval(repT);
+  if (!pStart) return; const s = pStart; pStart = null;
+  if (repeated) return;
+  const d = dirAt(e, s); if (d) { move(d); nudge(d); } else { press(); nudge('press'); }
+};
+pad.addEventListener('pointerup', endPad);
+pad.addEventListener('pointercancel', () => { clearTimeout(holdT); clearInterval(repT); pStart = null; });
+pad.addEventListener('keydown', e => { const d = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[e.key]; if (d) { e.preventDefault(); move(d); nudge(d); } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); press(); nudge('press'); } });
+document.getElementById('kBack').addEventListener('click', () => { haptic('selection'); back(); });
+document.getElementById('kHome').addEventListener('click', () => { haptic('selection'); home(); });
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input,textarea') || e.target === pad) { if (e.key === 'Escape') e.target.blur(); return; }
+  const d = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[e.key];
+  if (d) { e.preventDefault(); move(d); nudge(d); } else if (e.key === 'Enter') { e.preventDefault(); press(); } else if (e.key === 'Escape' || e.key === 'Backspace') back();
+});
+
+/* clock in the bar */
+const clockEl = document.getElementById('clock');
+const tickClock = () => { clockEl.textContent = clock(now()); };
+setInterval(tickClock, 15000); tickClock();
+
+/* start */
+applyLook();
+render(true);
+if (NATIVE) {
+  native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); });
+  if (!S.notifyAsked) { S.notifyAsked = true; native('permission'); }
+  syncReminders();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); if (NATIVE) native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); }); syncReminders(); } });
+window.jotitDebug = { S, buildSchedule, starts, nextStart, routineTime, suggestionsFor, go, render, save };
+})();
