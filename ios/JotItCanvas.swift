@@ -61,7 +61,7 @@ final class JotItCanvas {
                 done(false, "That address or token doesn't look right"); return
             }
             // check it works before saving
-            self.request(base: base, token: token, path: "/users/self", params: [:]) { result in
+            self.request(base: base, token: token, path: "/users/self", params: []) { result in
                 switch result {
                 case .success:
                     self.save(base, account: "base"); self.save(token, account: "token"); done(true, nil)
