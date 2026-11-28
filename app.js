@@ -124,10 +124,12 @@ function dayItems(day) {
     const [travel, live] = tr('', w.place, w.travel);
     out.push({ kind: 'week', id: w.id, key: 'wk:' + w.id + ':' + dk, name: w.name, type: w.type, at: at(w.start, day), end: at(w.end, day), prep: +w.prep || 0, travel, live, place: w.place || '' });
   }
-  for (const p of S.planLib) {
+  // plug-ins: ones that follow a fixed thing first, then ones that follow "my last thing" (e.g. Go home)
+  for (const p of [...S.planLib.filter(x => x.after !== 'last'), ...S.planLib.filter(x => x.after === 'last')]) {
     if (!((p.on && (p.days || []).includes(dow)) || (p.plugged || []).includes(dk))) continue;
     let t = at(p.time || '12:00', day), after = null;
-    if (p.after) { after = out.find(x => x.kind === 'week' && x.id === p.after); if (!after) continue; }
+    if (p.after === 'last') { after = out.filter(x => x.kind !== 'event').reduce((a, x) => (!a || x.end > a.end ? x : a), null); if (!after) continue; }
+    else if (p.after) { after = out.find(x => x.kind === 'week' && x.id === p.after); if (!after) continue; }
     const fromPlace = after?.place || '', [travel, live] = tr(fromPlace, p.place, p.travel);
     if (after) t = after.end + travel * MIN;
     out.push({ kind: 'plan', id: p.id, key: 'pl:' + p.id + ':' + dk, name: p.name, at: t, end: t + (+p.mins || 30) * MIN, prep: after ? 0 : +p.prep || 0, travel, live, place: p.place || '', fromPlace, after: after ? after.name : '' });
@@ -449,7 +451,7 @@ kind:
 - "event": a one-time thing at a specific day (dentist Thursday 3pm). date = YYYY-MM-DD, time = HH:MM 24h if said (3ish = 15:00; "morning" = 09:00, "afternoon" = 14:00, "evening"/"tonight" = 19:00).
 - "todo": something to get done, maybe by a deadline (buy her gift before Saturday). due = YYYY-MM-DD of the deadline if said ("before Saturday" = the Friday before; "by Saturday" = that Saturday).
 - "routine": a new repeating habit (start going to the gym mon wed fri mornings). days = 0-6 (0 = Sunday), time if said, steps = the parts if they listed any.
-- "plan": something that repeats but hangs off their fixed schedule (pick up X after work on Mondays). after = the name of the fixed thing from their schedule, days = 0-6.
+- "plan": something that repeats but hangs off their fixed schedule (pick up X after work on Mondays). after = the name of the fixed thing from their schedule, or "last" for "when I'm done for the day" (go home), days = 0-6.
 - "jot": anything else: ideas, notes, things to remember, calls with no time.
 minutes = how long it takes if said or obvious (dentist 60, gym 60, call 15), else 0. place = where, if said, else "".
 Resolve weekdays to the NEXT matching date from today (if today is that weekday and the time hasn't passed, use today). Never invent things they didn't say.`;
@@ -459,7 +461,7 @@ function dumpContext() {
   lines.push('Their fixed weekly schedule:');
   for (let d = 1; d <= 7; d++) { const dow = d % 7, w = S.week.filter(x => (x.days || []).includes(dow)).sort((a, b) => a.start.localeCompare(b.start));
     lines.push('  ' + DOW3[dow] + ': ' + (w.length ? w.map(x => x.name + ' ' + x.start + '-' + x.end).join(', ') : 'free')); }
-  if (S.planLib.length) lines.push('Plug-in plans: ' + S.planLib.map(p => p.name + (p.after ? ' after ' + (S.week.find(w => w.id === p.after)?.name || '') : ' at ' + p.time)).join('; ') + '.');
+  if (S.planLib.length) lines.push('Plug-in plans: ' + S.planLib.map(p => p.name + (p.after ? ' after ' + (p.after === 'last' ? 'their last thing of the day' : S.week.find(w => w.id === p.after)?.name || '') : ' at ' + p.time)).join('; ') + '.');
   if (S.routines.length) lines.push('Routines: ' + S.routines.map(x => x.name + ' at ' + x.time).join('; ') + '.');
   if (S.places?.length) lines.push('Saved places: ' + S.places.map(x => x.name).join(', ') + '.');
   return lines.join('\n');
@@ -510,7 +512,7 @@ function snapCard(it) {
     steps: (it.steps || []).map(x => String(x).trim()).filter(Boolean).slice(0, 12), on: true, warn: '', fix: null, when: '' };
   if (!c.title) c.title = 'Untitled';
   if (c.kind === 'event' && !(fromYmd(c.date) && c.time)) { c.kind = 'todo'; c.due ||= c.date; }       // no clear time → a to-do
-  if (c.kind === 'plan' && !S.week.some(w => lower(w.name) === lower(c.after))) { c.kind = c.time ? 'routine' : 'todo'; if (c.kind === 'routine' && !c.days.length) c.days = [0, 1, 2, 3, 4, 5, 6]; }
+  if (c.kind === 'plan' && c.after !== 'last' && !S.week.some(w => lower(w.name) === lower(c.after))) { c.kind = c.time ? 'routine' : 'todo'; if (c.kind === 'routine' && !c.days.length) c.days = [0, 1, 2, 3, 4, 5, 6]; }
   if (c.kind === 'event') {
     c.mins ||= 60; c.t = fromYmd(c.date, c.time);
     const hit = clashAt(c.t, c.mins);
@@ -539,10 +541,11 @@ function snapCard(it) {
     else if (clashes.length) { c.warn = 'Clashes on ' + clashes.join(', '); if (Object.keys(c.at).length) c.fix = { at: c.at, label: 'USE FREE TIMES THOSE DAYS: ' + Object.entries(c.at).map(([d, t]) => DOW3[d] + ' ' + clockShort(at(t))).join(', ') }; }
     c.at = {};
   } else if (c.kind === 'plan') {
-    const w = S.week.find(x => lower(x.name) === lower(c.after) && (!c.days.length || c.days.some(d => (x.days || []).includes(d))));
-    c.afterId = w?.id || S.week.find(x => lower(x.name) === lower(c.after)).id;
+    const w = c.after === 'last' ? null : S.week.find(x => lower(x.name) === lower(c.after) && (!c.days.length || c.days.some(d => (x.days || []).includes(d))));
+    c.afterId = c.after === 'last' ? 'last' : w?.id || S.week.find(x => lower(x.name) === lower(c.after)).id;
+    if (c.after === 'last' && !c.days.length) c.days = [0, 1, 2, 3, 4, 5, 6];
     if (!c.days.length) c.days = (w || {}).days || [];
-    c.mins ||= 30; c.when = 'after ' + c.after + ' · ' + dayList(c.days);
+    c.mins ||= 30; c.when = 'after ' + (c.after === 'last' ? 'your last thing' : c.after) + ' · ' + dayList(c.days);
   } else c.when = 'in your inbox';
   return c;
 }
@@ -774,7 +777,7 @@ const dayList = ds => ds.length === 7 ? 'EVERY DAY' : ds.slice().sort().map(d =>
 const span = (a, b) => clockShort(at(a)) + '–' + clockShort(at(b));
 SCREENS.plans = () => {
   const once = S.events.filter(e => e.at > now() - 30 * MIN && !e.readied).sort((a, b) => a.at - b.at), dk = dayKey();
-  const anchor = p => S.week.find(w => w.id === p.after);
+  const anchor = p => p.after === 'last' ? { name: 'my last thing' } : S.week.find(w => w.id === p.after);
   return { title: '< PLANS', html: `
     ${win('MY WEEK', S.week.length ? `<div class="list">${S.week.slice().sort((a, b) => a.days[0] - b.days[0] || a.start.localeCompare(b.start)).map(w => `<button class="li" data-f data-act="editWeek" data-arg="${w.id}"><span>${esc(w.name)}<span class="sub">${dayList(w.days)}</span></span><span class="r">${span(w.start, w.end)}</span></button>`).join('')}</div>` : '<div class="empty">Add work, classes, anything that repeats every week.</div>', 'REPEATS')}
     <div class="btns wide">${btn('ADD TO MY WEEK', 'editWeek', '')}</div>
@@ -817,8 +820,8 @@ SCREENS.plugEdit = v => {
   const opts = S.week.map(w => [w.id, 'AFTER ' + w.name.toUpperCase() + ' (' + dayList(w.days) + ')']);
   return { title: '< PLUG-IN', html: `
   ${win(v.pid ? 'EDIT PLUG-IN' : 'NEW PLUG-IN', `<label class="field"><span class="lab">WHAT</span><input class="in" data-k="name" data-f value="${esc(v.name)}" placeholder="Pick up my girl"></label>
-    <span class="lab">WHEN</span><div class="chips"><button class="chip${!v.after ? ' on' : ''}" data-f data-act="formOpt" data-arg="after:">AT A TIME</button>${opts.map(([id, l]) => `<button class="chip${v.after === id ? ' on' : ''}" data-f data-act="formOpt" data-arg="after:${id}">${esc(l)}</button>`).join('')}</div>
-    ${v.after ? '<span class="s">You leave right when that ends.</span>' : `<label class="field"><span class="lab">TIME</span><input class="in" data-k="time" data-f type="time" value="${v.time || '12:00'}"></label><span class="lab">GETTING READY TAKES</span>${chipRow('prep', [0, 10, 20, 30], v)}`}
+    <span class="lab">WHEN</span><div class="chips"><button class="chip${!v.after ? ' on' : ''}" data-f data-act="formOpt" data-arg="after:">AT A TIME</button><button class="chip${v.after === 'last' ? ' on' : ''}" data-f data-act="formOpt" data-arg="after:last">AFTER MY LAST THING</button>${opts.map(([id, l]) => `<button class="chip${v.after === id ? ' on' : ''}" data-f data-act="formOpt" data-arg="after:${id}">${esc(l)}</button>`).join('')}</div>
+    ${v.after === 'last' ? '<span class="s">Every day, right after whatever ends last: work, class, or another plug-in. Days with nothing on are skipped.</span>' : v.after ? '<span class="s">You leave right when that ends.</span>' : `<label class="field"><span class="lab">TIME</span><input class="in" data-k="time" data-f type="time" value="${v.time || '12:00'}"></label><span class="lab">GETTING READY TAKES</span>${chipRow('prep', [0, 10, 20, 30], v)}`}
     ${placeChips(v)}
     <span class="lab">TRAVEL</span>${chipRow('travel', [0, 10, 15, 20, 30, 45], v)}
     <span class="lab">REPEAT ON</span>${dayChips(v)}
@@ -1219,5 +1222,5 @@ if (NATIVE) {
   syncReminders();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { updateEtas(); syncWidget(true); if (S.canvas.connected && now() - S.canvas.fetched > 30 * MIN) syncCanvas(); render(); if (NATIVE) native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); }); syncReminders(); } });
-window.jotitDebug = { S, buildSchedule, starts, nextStart, routineTime, suggestionsFor, go, render, save, updateEtas, top, freeSlot, localSort };
+window.jotitDebug = { S, dayItems, buildSchedule, starts, nextStart, routineTime, suggestionsFor, go, render, save, updateEtas, top, freeSlot, localSort };
 })();

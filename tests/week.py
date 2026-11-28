@@ -64,6 +64,13 @@ with sync_playwright() as p:
     # a second open never re-seeds
     pg.reload(); pg.wait_for_timeout(200)
     check('opening again keeps your edits (no re-seeding)', S('week.length') == 7 and S('planLib[0].on') is False)
+    # Go home: a plug-in after "my last thing" lands after whatever ends last each day
+    pg.evaluate("jotitDebug.S.planLib.push({id:'gh',name:'Go home',after:'last',time:'12:00',days:[1,2,3,4,5,6],on:true,plugged:[],travel:15,prep:0,mins:15});jotitDebug.save()")
+    gh = pg.evaluate("""[30,1,2,3,4,5,6].map(d=>{const day=new Date(d===30?2026:2026,d===30?10:11,d,12).getTime();
+        const x=jotitDebug.dayItems(day).find(i=>i.name==='Go home');return x?[new Date(x.at).getHours(),new Date(x.at).getMinutes(),x.after]:null})""")
+    check('Go home after my last thing: Mon after the pick-up, Tue after painting, Wed/Thu/Fri/Sat after work, Sun skipped',
+          gh == [[20, 0, 'Pick up my girl'], [21, 15, 'Painting class'], [19, 15, 'Work'], [18, 15, 'Work'], [19, 15, 'Work'], [18, 15, 'Work'], None], gh)
+    pg.evaluate("jotitDebug.S.planLib=jotitDebug.S.planLib.filter(p=>p.id!=='gh');jotitDebug.save()")
     # hide clock times: blocks and durations only
     pg.evaluate("jotitDebug.S.settings.noClock=true;jotitDebug.save()"); pg.reload(); pg.wait_for_timeout(400)
     import re as _re
