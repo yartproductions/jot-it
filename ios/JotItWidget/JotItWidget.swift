@@ -204,6 +204,7 @@ struct PixelWindow<Content: View>: View {
         }
         .background(Color.white)
         .overlay(Rectangle().stroke(Color.black, lineWidth: 2.5))
+        .background(Rectangle().fill(Color.black.opacity(0.85)).offset(x: 3, y: 3))   // pixel drop shadow
     }
 }
 
@@ -391,10 +392,8 @@ struct WidgetBG: ViewModifier {
     let entry: JotEntry
     @Environment(\.widgetFamily) var family
     func body(content: Content) -> some View {
-        let accessory: Bool = [WidgetFamily.accessoryInline, .accessoryCircular, .accessoryRectangular].contains(family)
-        content.containerBackground(for: .widget) {
-            if accessory { Color.clear } else { Dither(ink: Color(hex: entry.snap?.ink ?? "#b4b4b4")) }
-        }
+        // see-through: only the pixel window shows, floating on your wallpaper
+        content.containerBackground(for: .widget) { Color.clear }
     }
 }
 
