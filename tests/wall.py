@@ -5,6 +5,13 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
+def nav(pg, s):
+    """Open a screen the way you would: from home, things other than the feed live in MENU."""
+    sel = f'[data-act="open"][data-arg="{s}"]'
+    if not pg.locator(sel).count() and pg.locator('[data-act="open"][data-arg="menu"]').count():
+        pg.click('[data-act="open"][data-arg="menu"]'); pg.wait_for_timeout(80)
+    pg.locator(sel).first.click()
+
 ok = []
 def check(n, c, d=''):
     ok.append(bool(c)); print(('PASS ' if c else 'FAIL ') + n + (f'  [{d}]' if d and not c else ''))
@@ -26,7 +33,7 @@ with sync_playwright() as p:
     pg = ctx.new_page(); pg.on('pageerror', lambda e: errors.append(str(e)))
     pg.goto(url); pg.wait_for_timeout(300)
     act = lambda a, arg=None: pg.click(f'[data-act="{a}"]' + (f'[data-arg="{arg}"]' if arg is not None else ''))
-    act('open', 'settings'); pg.click('[data-act="open"][data-arg="wall"]')
+    nav(pg, 'settings'); nav(pg, 'wall')
     pg.set_input_files('#wallFile', str(shot)); pg.wait_for_timeout(800)
     check('picking a screenshot shows it with a first spot', pg.locator('#wallWrap img').count() == 1 and pg.locator('.spotbox').count() == 1)
     W = pg.evaluate("jotitDebug.S.wall")

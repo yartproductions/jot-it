@@ -7,6 +7,13 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
+def nav(pg, s):
+    """Open a screen the way you would: from home, things other than the feed live in MENU."""
+    sel = f'[data-act="open"][data-arg="{s}"]'
+    if not pg.locator(sel).count() and pg.locator('[data-act="open"][data-arg="menu"]').count():
+        pg.click('[data-act="open"][data-arg="menu"]'); pg.wait_for_timeout(80)
+    pg.locator(sel).first.click()
+
 ok = []
 def check(n, c, d=''):
     ok.append(bool(c)); print(('PASS ' if c else 'FAIL ') + n + (f'  [{d}]' if d and not c else ''))
@@ -27,17 +34,17 @@ with sync_playwright() as p:
     check('first run preloads 7 week entries', S('week.length') == 7, S('week.length'))
     check('…the Monday pick-up plug-in, after work', S("planLib[0].name") == 'Pick up my girl' and S("planLib[0].days.join()") == '1')
     check('…and Morning + Night routines', sorted(S("routines.map(r=>r.name)")) == ['Morning', 'Night'])
-    pg.click('[data-act="open"][data-arg="today"]'); pg.wait_for_timeout(150)
+    nav(pg, 'today'); pg.wait_for_timeout(150)
     pg.click('[data-act="todayMore"]'); pg.wait_for_timeout(120); t = pg.inner_text('#view')
     check('11:00 Monday: in class until 1:00', 'IN CLASS' in t and 'until 1:00 PM' in t and 'Nothing scheduled' not in t, t[:160])
     check('…then get ready for work', 'then get ready for work at 1:45 PM' in t, t[:220])
     check("today's lineup shows class, work and the pick-up", 'LINEUP' in t and 'Pick up my girl' in t and 'after work' in t.lower(), t)
     pg.screenshot(path='/tmp/jot-week-busy.png')
-    at(13, 5); pg.click('[data-act="open"][data-arg="today"]'); pg.wait_for_timeout(150)
+    at(13, 5); nav(pg, 'today'); pg.wait_for_timeout(150)
     t = pg.inner_text('#view')
     check('1:05: free for 40 min, then get ready for work at 1:45', "FREE FOR" in t and '40 MIN' in t and 'get ready for work at 1:45 PM' in t, t[:200])
     pg.screenshot(path='/tmp/jot-week-free.png')
-    at(18, 0); pg.click('[data-act="open"][data-arg="today"]'); pg.wait_for_timeout(150)
+    at(18, 0); nav(pg, 'today'); pg.wait_for_timeout(150)
     t = pg.inner_text('#view')
     check('6:00 at work: then head out to pick up your girl at 7:00', 'AT WORK' in t and 'head out to pick up my girl at 7:00 PM' in t, t[:220])
     pg.evaluate('jotitDebug.S.settings.quiet=false')
@@ -48,7 +55,7 @@ with sync_playwright() as p:
     r = pg.evaluate("jotitDebug.routineTime(jotitDebug.S.routines.find(r=>r.name==='Morning'), new Date('2026-12-02T12:00:00-05:00').getTime())")
     check('Wednesday morning routine starts 6:30 for the 8:00 class', r == '06:30', r)
     # switching the plug-in off for the week removes it
-    pg.click('#kHome'); pg.click('[data-act="open"][data-arg="plans"]'); pg.wait_for_timeout(100)
+    pg.click('#kHome'); nav(pg, 'plans'); pg.wait_for_timeout(100)
     pg.screenshot(path='/tmp/jot-plans.png', full_page=False)
     pg.click('[data-act="togPlug"]'); pg.wait_for_timeout(100)
     check('switching the plug-in off takes it out of today', not pg.evaluate("jotitDebug.starts().some(x=>x.kind==='plan')"))

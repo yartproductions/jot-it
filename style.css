@@ -125,3 +125,24 @@ body.calm #view{gap:22px}
 body.calm .tile{box-shadow:inset 0 0 0 2px #000}
 .more{border:0;background:none;font:10px var(--px);color:#666;text-decoration:underline;padding:10px;cursor:pointer;align-self:center}
 .quiet{display:flex;justify-content:center;gap:28px}
+
+/* home feed: today, top to bottom, with a time gutter and a dotted line between */
+.feedwrap{display:flex;flex-direction:column;gap:0;position:relative}
+.fday{font:10px var(--px);color:#777;padding:0 0 8px 4px}
+.feed{display:grid;grid-template-columns:52px 1fr;align-items:start;border:0;background:none;text-align:left;padding:0;position:relative;cursor:pointer;font:inherit;color:inherit}
+.feed::before{content:'';position:absolute;left:24px;top:0;bottom:0;border-left:2px dotted #999}
+.feed .ft{font:9px var(--px);color:#555;padding-top:12px;position:relative;z-index:1;background:#eeede8;justify-self:start;padding-right:4px;margin-left:2px}
+.feed .fb{display:flex;flex-direction:column;gap:3px;padding:9px 12px 10px;margin:5px 0}
+.feed.item .fb,.feed.busy .fb,.feed.remind .fb{background:#fff;box-shadow:var(--ring)}
+.feed.now .ft{color:#000}
+.feed.now .fb{box-shadow:var(--ring),0 0 0 4px var(--accent)}
+.feed.free .fb{padding:6px 12px 8px}
+.feed .fl{font:9px var(--px);color:#666}
+.feed .fh{font-size:20px;line-height:1.05}
+.feed.free .fh{font-size:18px}
+.feed .fs{font-size:15px;color:#444}
+.feed .blocks i{width:12px;height:12px}
+.feed.end .fb{padding:9px 12px}
+.feed.end::before{bottom:50%}
+.feed.remind::before{display:none}
+.feed .blocks i.hr{width:40px}

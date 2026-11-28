@@ -4,6 +4,13 @@ import sys, threading, functools, http.server, os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
+def nav(pg, s):
+    """Open a screen the way you would: from home, things other than the feed live in MENU."""
+    sel = f'[data-act="open"][data-arg="{s}"]'
+    if not pg.locator(sel).count() and pg.locator('[data-act="open"][data-arg="menu"]').count():
+        pg.click('[data-act="open"][data-arg="menu"]'); pg.wait_for_timeout(80)
+    pg.locator(sel).first.click()
+
 ok = []
 def check(n, c, d=''):
     ok.append(bool(c)); print(('PASS ' if c else 'FAIL ') + n + (f'  [{d}]' if d and not c else ''))
@@ -51,9 +58,9 @@ with sync_playwright() as p:
     snap = next((c['data'] for c in w if c['data']['starts']), {})
     check('widgets get a snapshot of what\'s coming up', snap and snap['starts'] and all(k in snap['starts'][0] for k in ('label', 'name', 'startBy', 'leaveBy', 'at', 'kind')) and 'items' in snap and 'due' in snap, snap)
     # Canvas: connect from Settings, then Today, reminders and suggestions use what's due
-    pg.click('#kHome'); pg.click('[data-act="open"][data-arg="settings"]'); pg.click('[data-act="cvConnect"]'); pg.wait_for_timeout(500)
+    pg.click('#kHome'); nav(pg, 'settings'); pg.click('[data-act="cvConnect"]'); pg.wait_for_timeout(500)
     check('connecting Canvas syncs what\'s due', pg.evaluate("jotitDebug.S.canvas.connected && jotitDebug.S.canvas.items.length===2"))
-    pg.click('#kHome'); pg.click('[data-act="open"][data-arg="today"]'); pg.wait_for_timeout(200)
+    pg.click('#kHome'); nav(pg, 'today'); pg.wait_for_timeout(200)
     pg.click('[data-act="todayMore"]'); pg.wait_for_timeout(120); t = pg.inner_text('#view')
     check('Today shows DUE SOON with unsubmitted work only', 'DUE SOON' in t and 'Essay 2' in t and 'Sketchbook' not in t, t[-400:])
     pg.evaluate("jotitDebug.S.settings.quiet=false")

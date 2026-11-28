@@ -7,6 +7,13 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
+def nav(pg, s):
+    """Open a screen the way you would: from home, things other than the feed live in MENU."""
+    sel = f'[data-act="open"][data-arg="{s}"]'
+    if not pg.locator(sel).count() and pg.locator('[data-act="open"][data-arg="menu"]').count():
+        pg.click('[data-act="open"][data-arg="menu"]'); pg.wait_for_timeout(80)
+    pg.locator(sel).first.click()
+
 ok = []
 def check(n, c, d=''):
     ok.append(bool(c)); print(('PASS ' if c else 'FAIL ') + n + (f'  [{d}]' if d and not c else ''))
@@ -33,7 +40,7 @@ with sync_playwright() as p:
     act = lambda a, arg=None: pg.click(f'[data-act="{a}"]' + (f'[data-arg="{arg}"]' if arg is not None else ''))
     t = pg.evaluate("jotitDebug.nextStart().startBy")
     check('before: get ready for work at 1:45 (15 min travel guess)', datetime.fromtimestamp(t / 1000, NY).strftime('%H:%M') == '13:45')
-    act('open', 'settings'); act('editPlace', '')
+    nav(pg, 'settings'); act('editPlace', '')
     pg.fill('[data-k="name"]', 'Work'); pg.fill('[data-k="q"]', 'riverside cafe'); act('placeSearch'); pg.wait_for_timeout(200)
     act('placePick', '0'); pg.wait_for_timeout(100)
     act('placeFor', 'Work'); pg.wait_for_timeout(100)
@@ -43,12 +50,12 @@ with sync_playwright() as p:
     check('asks Apple Maps how long it takes from here', pg.evaluate("__eta.length>=1 && __eta[0].from===null && __eta[0].mode==='drive'"), pg.evaluate("__eta"))
     t = pg.evaluate("jotitDebug.nextStart().startBy")
     check('after: 25 min drive (+3 to park) moves it to 1:32', datetime.fromtimestamp(t / 1000, NY).strftime('%H:%M') == '13:32', datetime.fromtimestamp(t / 1000, NY))
-    pg.click('#kHome'); act('open', 'today'); pg.wait_for_timeout(200)
+    pg.click('#kHome'); nav(pg, 'today'); pg.wait_for_timeout(200)
     tx = pg.inner_text('#view')
     check('Today says travel is live', 'get ready for work at 1:32 PM' in tx and 'Travel ~28 min right now' in tx, tx[:260])
     pg.screenshot(path='/tmp/jot-travel-today.png')
     # the Monday pick-up: from work to her place
-    pg.click('#kHome'); act('open', 'plans'); act('editPlug', pg.evaluate("jotitDebug.S.planLib[0].id"))
+    pg.click('#kHome'); nav(pg, 'plans'); act('editPlug', pg.evaluate("jotitDebug.S.planLib[0].id"))
     pg.evaluate("jotitDebug.S.places.push({id:'gf',name:'Her work',addr:'',lat:40.8,lng:-73.9})"); pg.click('#kBack'); act('editPlug', pg.evaluate("jotitDebug.S.planLib[0].id"))
     act('formOpt', 'place:gf'); act('savePlug'); pg.wait_for_timeout(100)
     pg.evaluate("jotitDebug.render()"); pg.wait_for_timeout(100)

@@ -7,6 +7,13 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
+def nav(pg, s):
+    """Open a screen the way you would: from home, things other than the feed live in MENU."""
+    sel = f'[data-act="open"][data-arg="{s}"]'
+    if not pg.locator(sel).count() and pg.locator('[data-act="open"][data-arg="menu"]').count():
+        pg.click('[data-act="open"][data-arg="menu"]'); pg.wait_for_timeout(80)
+    pg.locator(sel).first.click()
+
 ok = []
 def check(n, c, d=''):
     ok.append(bool(c)); print(('PASS ' if c else 'FAIL ') + n + (f'  [{d}]' if d and not c else ''))
@@ -37,7 +44,7 @@ with sync_playwright() as p:
     pg = page(ctx, True)
     S = lambda e: pg.evaluate('jotitDebug.S.' + e)
     check('home has a BRAIN DUMP button', pg.locator('[data-act="open"][data-arg="dump"]').count() == 1)
-    pg.click('[data-act="open"][data-arg="dump"]'); pg.wait_for_timeout(150)
+    nav(pg, 'dump'); pg.wait_for_timeout(150)
     pg.fill('#dumpText', 'dentist thurs 3ish, buy her bday gift before sat, start gym mon wed fri at 7, groceries after work saturdays, call mom')
     n0 = (S('events.length'), S('jots.length'), S('routines.length'), S('planLib.length'))
     pg.click('[data-act="dumpSort"]'); pg.wait_for_timeout(400)
@@ -71,11 +78,11 @@ with sync_playwright() as p:
     check('…and the skipped card isn’t saved', not pg.evaluate("jotitDebug.S.jots.some(j=>j.text==='Call mom')"))
     check('it goes back home', pg.evaluate("jotitDebug.top().s") == 'home')
     # settings shows the brain choice
-    pg.click('[data-act="open"][data-arg="settings"]'); pg.wait_for_timeout(300)
+    nav(pg, 'settings'); pg.wait_for_timeout(300)
     t = pg.inner_text('#view')
     check('Settings › Brain dump shows both brains and AUTO', 'BRAIN DUMP' in t and 'Claude: connected' in t and 'iPhone 15 Pro' in t and 'AUTO' in t, t[:300])
     # shake: opens a dump from anywhere; shake again with words in it sorts it
-    pg.click('#kHome'); pg.wait_for_timeout(100); pg.click('[data-act="open"][data-arg="plans"]'); pg.wait_for_timeout(100)
+    pg.click('#kHome'); pg.wait_for_timeout(100); nav(pg, 'plans'); pg.wait_for_timeout(100)
     pg.evaluate("jotitShake()"); pg.wait_for_timeout(200)
     check('shaking the phone opens a brain dump from anywhere', pg.evaluate("jotitDebug.top().s") == 'dump' and pg.evaluate("document.activeElement.id") == 'dumpText')
     pg.fill('#dumpText', 'call mom'); pg.evaluate("jotitShake()"); pg.wait_for_timeout(400)
@@ -86,7 +93,7 @@ with sync_playwright() as p:
     check('…and it can be turned off', pg.evaluate("jotitDebug.top().s") == 'home')
     # no AI at all: the offline sorter still makes sense of it
     pg2 = page(ctx, False); pg = pg2
-    pg.click('[data-act="open"][data-arg="dump"]')
+    nav(pg, 'dump')
     pg.fill('#dumpText', 'dentist thurs 3pm\nbuy gift before sat\nstart gym every mon wed fri 7am\ncall mom')
     pg.click('[data-act="dumpSort"]'); pg.wait_for_timeout(300)
     ks = pg.evaluate("jotitDebug.top().cards.map(c=>c.kind+':'+c.title)")
