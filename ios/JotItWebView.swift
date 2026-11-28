@@ -80,6 +80,7 @@ struct JotItWebView: UIViewRepresentable {
             case "drain": replyHandler(["actions": r.drain()], nil)
             case "test": r.test(); replyHandler(["ok": true], nil)
             case "widget": if let d = body["data"] { JotItShared.save(d) }; replyHandler(["ok": true], nil)
+            case "wallpaper": replyHandler(["saved": JotItShared.saveSpots(image: body["image"] as? String ?? "", spots: body["spots"] as? [[String: Any]] ?? [])], nil)
             default: replyHandler(nil, "unknown op")
             }
         }

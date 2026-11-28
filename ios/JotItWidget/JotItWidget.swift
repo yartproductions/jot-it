@@ -1,5 +1,6 @@
 import WidgetKit
 import SwiftUI
+import AppIntents
 
 // MARK: - 8-bit font (5×7), so widgets match the app's pixel text
 
@@ -146,9 +147,24 @@ struct JotState {
 
 // MARK: - Timeline: one entry a minute for 90 min, then every 5 min for the rest of the day
 
-struct JotEntry: TimelineEntry { let date: Date; let snap: JotItShared.Snapshot? }
+struct JotEntry: TimelineEntry { let date: Date; let snap: JotItShared.Snapshot?; var spot: Int = 0 }
 
-struct JotProvider: TimelineProvider {
+/// Long-press a widget › Edit Widget › pick the spot you marked in Jot-It! › Settings › Widgets.
+enum SpotOption: String, AppEnum {
+    case plain, s1, s2, s3, s4, s5, s6
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Wallpaper spot"
+    static var caseDisplayRepresentations: [SpotOption: DisplayRepresentation] = [
+        .plain: "None (plain)", .s1: "Spot 1", .s2: "Spot 2", .s3: "Spot 3", .s4: "Spot 4", .s5: "Spot 5", .s6: "Spot 6"]
+    var number: Int { ["plain": 0, "s1": 1, "s2": 2, "s3": 3, "s4": 4, "s5": 5, "s6": 6][rawValue] ?? 0 }
+}
+
+struct SpotIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource = "Background"
+    static var description = IntentDescription("Match the spot on your wallpaper so the widget looks see-through.")
+    @Parameter(title: "Wallpaper spot", default: .plain) var spot: SpotOption
+}
+
+struct JotProvider: AppIntentTimelineProvider {
     static var sample: JotItShared.Snapshot {
         let n = Date().timeIntervalSince1970 * 1000, m = 60000.0
         return .init(made: n, accent: "#ffd23f", ink: "#b4b4b4",
@@ -157,15 +173,15 @@ struct JotProvider: TimelineProvider {
                      due: [.init(title: "Essay 2", course: "ENG 102", due: n + 30 * 60 * m)])
     }
     func placeholder(in context: Context) -> JotEntry { JotEntry(date: Date(), snap: Self.sample) }
-    func getSnapshot(in context: Context, completion: @escaping (JotEntry) -> Void) {
-        completion(JotEntry(date: Date(), snap: context.isPreview ? Self.sample : (JotItShared.load() ?? Self.sample)))
+    func snapshot(for configuration: SpotIntent, in context: Context) async -> JotEntry {
+        JotEntry(date: Date(), snap: context.isPreview ? Self.sample : (JotItShared.load() ?? Self.sample), spot: configuration.spot.number)
     }
-    func getTimeline(in context: Context, completion: @escaping (Timeline<JotEntry>) -> Void) {
-        let snap = JotItShared.load()
+    func timeline(for configuration: SpotIntent, in context: Context) async -> Timeline<JotEntry> {
+        let snap = JotItShared.load(), spot = configuration.spot.number
         let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 60) * 60)
         var dates = (0..<90).map { start.addingTimeInterval(Double($0) * 60) }
         dates += stride(from: 90, to: 720, by: 5).map { start.addingTimeInterval(Double($0) * 60) }
-        completion(Timeline(entries: dates.map { JotEntry(date: $0, snap: snap) }, policy: .atEnd))
+        return Timeline(entries: dates.map { JotEntry(date: $0, snap: snap, spot: spot) }, policy: .atEnd)
     }
 }
 
@@ -392,14 +408,16 @@ struct WidgetBG: ViewModifier {
     let entry: JotEntry
     @Environment(\.widgetFamily) var family
     func body(content: Content) -> some View {
-        // see-through: only the pixel window shows, floating on your wallpaper
-        content.containerBackground(for: .widget) { Color.clear }
+        // see-through: the matching slice of your wallpaper (if you picked a spot), so only the pixel window shows
+        content.containerBackground(for: .widget) {
+            if let img = JotItShared.spotImage(entry.spot) { Image(uiImage: img).resizable().scaledToFill() } else { Color.clear }
+        }
     }
 }
 
 struct FreeTimeWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "JotItFree", provider: JotProvider()) { e in FreeView(entry: e).modifier(WidgetBG(entry: e)) }
+        AppIntentConfiguration(kind: "JotItFree", intent: SpotIntent.self, provider: JotProvider()) { e in FreeView(entry: e).modifier(WidgetBG(entry: e)) }
             .configurationDisplayName("Free time")
             .description("How long you're free, and when to start getting ready.")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryCircular, .accessoryInline])
@@ -408,7 +426,7 @@ struct FreeTimeWidget: Widget {
 
 struct LineupWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "JotItLineup", provider: JotProvider()) { e in LineupView(entry: e).modifier(WidgetBG(entry: e)) }
+        AppIntentConfiguration(kind: "JotItLineup", intent: SpotIntent.self, provider: JotProvider()) { e in LineupView(entry: e).modifier(WidgetBG(entry: e)) }
             .configurationDisplayName("Today's lineup")
             .description("Your day at a glance.")
             .supportedFamilies([.systemMedium, .systemLarge])
@@ -417,7 +435,7 @@ struct LineupWidget: Widget {
 
 struct DueWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "JotItDue", provider: JotProvider()) { e in DueView(entry: e).modifier(WidgetBG(entry: e)) }
+        AppIntentConfiguration(kind: "JotItDue", intent: SpotIntent.self, provider: JotProvider()) { e in DueView(entry: e).modifier(WidgetBG(entry: e)) }
             .configurationDisplayName("Due soon")
             .description("Your next Canvas deadlines.")
             .supportedFamilies([.systemSmall, .accessoryRectangular])

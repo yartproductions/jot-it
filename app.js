@@ -7,7 +7,7 @@
 /* ---------------- storage ---------------- */
 const KEY = 'jotit.v1';
 const DEFAULTS = {
-  jots: [], items: [], events: [], routines: [], runs: [], week: [], planLib: [], doneKeys: {}, seeded: '', canvas: { connected: false, items: [], fetched: 0, done: [] }, places: [], eta: {},
+  jots: [], items: [], events: [], routines: [], runs: [], week: [], planLib: [], doneKeys: {}, seeded: '', canvas: { connected: false, items: [], fetched: 0, done: [] }, places: [], eta: {}, wall: { spots: [], iw: 0, ih: 0 },
   leave: { list: ['Keys', 'Wallet', 'Charger', 'ID card', 'Headphones'], day: '', checked: [] },
   dismissed: [], restUntil: 0, run: null, focus: null, notifyAsked: false,
   settings: { startNotAt: true, showFree: true, suggestGaps: true, waitingCheck: true, showRealTime: false,
@@ -373,6 +373,72 @@ SCREENS.due = v => {
 ACT.openCanvas = u => canvasCall('open', { url: u });
 ACT.cvDone = id => { if (!S.canvas.done.includes(id)) S.canvas.done.push(id); native('done', { group: 'cv:' + id }); haptic('success'); toast('NICE. CROSSED OFF.'); save(); back(); };
 
+/* WIDGETS: match your wallpaper. Screenshot an empty Home Screen page, drag a box where each widget sits,
+   then pick that spot on the widget (long-press › Edit Widget). The app cuts the slices; widgets draw them behind. */
+const ASPECT = { small: 1, medium: 338 / 158, large: 338 / 354 };      // widget width ÷ height
+const DEFAULT_W = { small: 0.40, medium: 0.86, large: 0.86 };         // share of the screen width
+let wallImg = (() => { try { return localStorage.getItem('jotit.wall') || ''; } catch (e) { return ''; } })();
+const spotH = sp => sp.w * S.wall.iw / ASPECT[sp.size] / S.wall.ih;
+SCREENS.wall = v => {
+  v.cur ??= S.wall.spots[0]?.n || 0;
+  const cur = S.wall.spots.find(x => x.n === v.cur);
+  const boxes = S.wall.spots.map(sp => `<div class="spotbox${sp.n === v.cur ? ' cur' : ''}" data-spot="${sp.n}" style="left:${sp.x * 100}%;top:${sp.y * 100}%;width:${sp.w * 100}%;height:${spotH(sp) * 100}%"><b>${sp.n}</b></div>`).join('');
+  return { title: '< WIDGETS', html: `
+    ${win('1 · YOUR HOME SCREEN', `<span class="s">Long-press your Home Screen until the icons jiggle, swipe to an empty page, and take a screenshot. Then pick it here.</span>
+      <input type="file" id="wallFile" accept="image/*" hidden><div class="btns">${btn(wallImg ? 'PICK A NEW ONE' : 'PICK SCREENSHOT', 'pickWall', '', wallImg ? '' : 'go')}</div>`)}
+    ${wallImg ? win('2 · WHERE EACH WIDGET SITS', `
+      <div class="wallwrap" id="wallWrap" style="aspect-ratio:${S.wall.iw || 9} / ${S.wall.ih || 19.5}"><img src="${wallImg}" alt="Your Home Screen" draggable="false">${boxes}</div>
+      ${cur ? `<span class="lab">SPOT ${cur.n}: SIZE</span><div class="chips">${['small', 'medium', 'large'].map(z => `<button class="chip${cur.size === z ? ' on' : ''}" data-f data-act="spotSize" data-arg="${z}">${z.toUpperCase()}</button>`).join('')}</div>
+        <span class="lab">DRAG THE BOX, OR NUDGE IT</span>
+        <div class="chips">${[['up', 'UP'], ['down', 'DOWN'], ['left', 'LEFT'], ['right', 'RIGHT'], ['bigger', 'BIGGER'], ['smaller', 'SMALLER']].map(([d, l]) => `<button class="chip" data-f data-act="spotNudge" data-arg="${d}">${l}</button>`).join('')}</div>` : '<span class="s">Add a spot for each widget you want see-through.</span>'}
+      <div class="chips">${S.wall.spots.map(sp => `<button class="chip${sp.n === v.cur ? ' on' : ''}" data-f data-act="spotPick" data-arg="${sp.n}">SPOT ${sp.n}</button>`).join('')}${S.wall.spots.length < 6 ? `<button class="chip" data-f data-act="spotAdd">+ ADD SPOT</button>` : ''}${cur ? `<button class="chip" data-f data-act="spotDel">REMOVE ${cur.n}</button>` : ''}</div>
+      <div class="btns wide">${btn('SAVE TO WIDGETS', 'saveWall', '', 'go')}</div>`) : ''}
+    ${S.wall.spots.length ? `<div class="note">Then long-press each widget › Edit Widget › Wallpaper spot › pick its number.</div>` : ''}` };
+};
+ACT.pickWall = () => document.getElementById('wallFile')?.click();
+view.addEventListener('change', e => {
+  if (e.target.id !== 'wallFile' || !e.target.files?.[0]) return;
+  const fr = new FileReader();
+  fr.onload = () => { const img = new Image(); img.onload = () => {
+    // keep it sharp but small enough to save: at most 1290 px wide
+    const k = Math.min(1, 1290 / img.naturalWidth), c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    wallImg = c.toDataURL('image/jpeg', 0.9); try { localStorage.setItem('jotit.wall', wallImg); } catch (err) {}
+    S.wall.iw = c.width; S.wall.ih = c.height;
+    if (!S.wall.spots.length) { S.wall.spots.push({ n: 1, size: 'small', x: 0.07, y: 0.075, w: DEFAULT_W.small }); top().cur = 1; }
+    save(); render();
+  }; img.src = fr.result; };
+  fr.readAsDataURL(e.target.files[0]);
+});
+const curSpot = () => S.wall.spots.find(x => x.n === top().cur);
+const clampSpot = sp => { sp.w = Math.max(0.15, Math.min(0.98, sp.w)); sp.x = Math.max(0, Math.min(1 - sp.w, sp.x)); sp.y = Math.max(0, Math.min(1 - spotH(sp), sp.y)); };
+ACT.spotAdd = () => { const n = [1, 2, 3, 4, 5, 6].find(k => !S.wall.spots.some(x => x.n === k)); if (!n) return; const last = S.wall.spots[S.wall.spots.length - 1];
+  const sp = { n, size: 'small', x: 0.07, y: last ? Math.min(0.8, last.y + spotH(last) + 0.03) : 0.075, w: DEFAULT_W.small }; clampSpot(sp); S.wall.spots.push(sp); top().cur = n; save(); render(); };
+ACT.spotPick = n => { top().cur = +n; render(); };
+ACT.spotDel = () => { S.wall.spots = S.wall.spots.filter(x => x.n !== top().cur); top().cur = S.wall.spots[0]?.n || 0; save(); render(); };
+ACT.spotSize = z => { const sp = curSpot(); if (!sp) return; sp.size = z; sp.w = DEFAULT_W[z]; clampSpot(sp); save(); render(); };
+ACT.spotNudge = d => { const sp = curSpot(); if (!sp) return; const px = 2 / S.wall.iw, py = 2 / S.wall.ih;
+  if (d === 'up') sp.y -= py; if (d === 'down') sp.y += py; if (d === 'left') sp.x -= px; if (d === 'right') sp.x += px;
+  if (d === 'bigger') sp.w += px * 2; if (d === 'smaller') sp.w -= px * 2; clampSpot(sp); save(); render(); };
+// drag a box with your finger
+view.addEventListener('pointerdown', e => {
+  const box = e.target.closest('.spotbox'); if (!box) return;
+  e.preventDefault(); top().cur = +box.dataset.spot;
+  const wrap = document.getElementById('wallWrap').getBoundingClientRect(), sp = curSpot(), sx = e.clientX, sy = e.clientY, ox = sp.x, oy = sp.y;
+  view.querySelectorAll('.spotbox').forEach(b => b.classList.toggle('cur', b === box));
+  const mv = ev => { sp.x = ox + (ev.clientX - sx) / wrap.width; sp.y = oy + (ev.clientY - sy) / wrap.height; clampSpot(sp); box.style.left = sp.x * 100 + '%'; box.style.top = sp.y * 100 + '%'; };
+  const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); save(); render(); };
+  window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+});
+ACT.saveWall = () => {
+  if (!wallImg || !S.wall.spots.length) { toast('ADD A SPOT FIRST'); return; }
+  if (!NATIVE) { toast('WIDGETS NEED THE IPHONE APP'); return; }
+  toast('SAVING…');
+  native('wallpaper', { image: wallImg, spots: S.wall.spots.map(sp => ({ n: sp.n, x: sp.x, y: sp.y, w: sp.w, h: spotH(sp) })) })
+    .then(r => { haptic('success'); toast('SAVED ' + (r?.saved ?? S.wall.spots.length) + ' SPOTS · NOW EDIT EACH WIDGET'); });
+};
+
 /* FOCUS: one thing, a timer, nothing else */
 SCREENS.focus = () => {
   const f = S.focus; if (!f) return { title: '< FOCUS', html: '<div class="empty">Nothing running.</div>' };
@@ -683,6 +749,7 @@ SCREENS.settings = () => {
     ${win('PLACES', `${S.places.length ? `<div class="list">${S.places.map(p => `<button class="li" data-f data-act="editPlace" data-arg="${p.id}"><span>${esc(p.name)}<span class="sub">${esc(p.addr || '')}</span></span><span class="r">${icon('next')}</span></button>`).join('')}</div>` : `<span class="t">${MH?.jotitPlaces ? 'Save work, school and the places you go, and travel time comes live from Apple Maps.' : 'Places and live travel time work in the iPhone app.'}</span>`}
       <span class="lab">I GET AROUND BY</span><div class="chips">${[['drive', 'DRIVING'], ['transit', 'TRANSIT'], ['walk', 'WALKING']].map(([k, l]) => `<button class="chip${(s.travelMode || 'drive') === k ? ' on' : ''}" data-f data-act="travelMode" data-arg="${k}">${l}</button>`).join('')}</div>
       ${MH?.jotitPlaces ? `<div class="btns">${btn('ADD A PLACE', 'editPlace', '', 'y')}</div>` : ''}`)}
+    ${win('WIDGETS', `<span class="t">Make Home Screen widgets look see-through by matching your wallpaper.</span><div class="btns">${btn(S.wall.spots.length ? 'EDIT SPOTS (' + S.wall.spots.length + ')' : 'SET UP', 'open', 'wall', 'y')}</div>`)}
     ${win('BEFORE YOU LEAVE LIST', `<textarea class="in" id="leaveList" data-f aria-label="Before you leave list, one per line">${esc(S.leave.list.join('\n'))}</textarea><div class="btns">${btn('SAVE LIST', 'saveLeave')}</div>`)}
     ${win('LOOK', `<span class="lab">SCREEN</span><div class="chips">${['#b4b4b4', '#9fb0d8', '#c7b0dc', '#b7cfa6'].map(c => `<button class="chip${s.ink === c ? ' on' : ''}" data-f data-act="ink" data-arg="${c}" style="box-shadow:inset 0 0 0 2px #000,inset 0 0 0 8px ${c}" aria-label="Screen tint ${c}">${s.ink === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>
       <span class="lab">HIGHLIGHT</span><div class="chips">${['#ffd23f', '#7fe0c4', '#ff9f80', '#9fc4ff'].map(c => `<button class="chip${s.accent === c ? ' on' : ''}" data-f data-act="accent" data-arg="${c}" style="background:${c};color:#000" aria-label="Highlight ${c}">${s.accent === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>`)}
