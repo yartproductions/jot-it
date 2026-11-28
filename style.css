@@ -153,3 +153,7 @@ body.calm .tile{box-shadow:inset 0 0 0 2px #000}
 .legend span{display:flex;align-items:center;gap:5px}
 .legend i{width:9px;height:9px;background:var(--accent);box-shadow:inset 0 0 0 2px #000}
 .legend i.do{background:#000}.legend i.go{background:repeating-linear-gradient(45deg,#000 0 2px,#fff 2px 4px)}
+/* JOT IT DOWN sits at the bottom, in thumb reach, and stays there while you scroll */
+.dumpbar.dock{position:sticky;bottom:0;margin:4px 0 0;z-index:5;box-shadow:var(--ring),0 -10px 0 6px #eeede8}
+.dumpbar.dock{margin-top:auto}
+#view > .legend + .quiet{margin-top:auto}

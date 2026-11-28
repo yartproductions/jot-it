@@ -319,11 +319,11 @@ SCREENS.home = () => {
   if (calm()) {
     const due = dueJots()[0];
     return { title: 'JOT-IT!', html: `
-    <button class="dumpbar" data-f data-act="open" data-arg="dump">${icon('plus', '')}<b>JOT IT DOWN</b><span>dump anything, I’ll sort it</span></button>
     ${due ? `<div class="feed remind"><span class="ft">!</span><span class="fb"><span class="fl">REMINDER</span><span class="fh">${esc(due.text)}</span><span class="links">${btn2('DONE', 'doneJot', due.id)}${btn2('LATER', 'snoozeJot', due.id)}</span></span></div>` : ''}
     <div class="feedwrap"><span class="fday">${DAYNAMES[new Date().getDay()].toUpperCase()}</span>${feedHTML()}</div>
     <div class="legend"><span><i></i>free</span><span><i class="go"></i>getting there</span><span><i class="do"></i>doing it</span></div>
-    <div class="quiet">${btn2('MENU', 'open', 'menu')}</div>` };
+    <div class="quiet">${btn2('MENU', 'open', 'menu')}</div>
+    <button class="dumpbar dock" data-f data-act="open" data-arg="dump">${icon('plus', '')}<b>JOT IT DOWN</b><span>dump anything, I’ll sort it</span></button>` };
   }
   const due = dueJots()[0], nx = nextStart();
   let label = 'NOW', text = 'Nothing scheduled. You’re free.';
