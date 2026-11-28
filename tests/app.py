@@ -30,6 +30,23 @@ with sync_playwright() as p:
     box = pg.locator('#pad').bounding_box()
     pg.mouse.click(box['x'] + box['width'] * .5, box['y'] + box['height'] * .9); pg.wait_for_timeout(150)
     check('pushing the pad shows a highlight', pg.locator('.foc').count() == 1)
+    # trackball: drag down slowly about three steps, then right; a tap picks
+    def drag(dx, dy, n, wait=25):
+        bx = pg.locator('#pad').bounding_box(); x, y = bx['x'] + bx['width'] / 2, bx['y'] + bx['height'] / 2
+        pg.mouse.move(x, y); pg.mouse.down()
+        for k in range(1, n + 1): pg.mouse.move(x + dx * k, y + dy * k); pg.wait_for_timeout(wait)
+        pg.mouse.up(); pg.wait_for_timeout(120)
+    pg.evaluate("document.querySelector('.foc')&&document.querySelector('.foc').classList.remove('foc')")
+    pg.click('#kHome'); pg.wait_for_timeout(100)
+    drag(0, 4, 17)   # 68px slowly ≈ 3 steps down from the top
+    check('dragging the trackball down moves the highlight step by step', 'PLANS' in pg.inner_text('.foc'), pg.inner_text('.foc'))
+    drag(4, 0, 7)    # 28px right ≈ 1 step
+    check('…and sideways', 'SETTINGS' in pg.inner_text('.foc'), pg.inner_text('.foc'))
+    drag(0, -6, 12, 4)   # a quick flick up goes further than a slow drag of the same length
+    check('a fast flick covers more ground', any(w in pg.inner_text('.foc') for w in ['TODAY', 'JOT', 'FREE', 'Nothing']), pg.inner_text('.foc'))
+    pg.click('#kHome'); pg.wait_for_timeout(100); drag(0, 4, 6); drag(0, 0, 0)
+    check('a tap with no slide picks', pg.inner_text('#title').startswith('<'), pg.inner_text('#title'))
+    pg.click('#kHome'); pg.wait_for_timeout(100)
     # a plan 2 hours out: free time is shown forwards
     act('open', 'plans'); pg.click('[data-act="newPlan"]')
     pg.fill('#plName', 'Class')

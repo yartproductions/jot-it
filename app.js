@@ -236,7 +236,7 @@ const stack = [{ s: 'home' }];
 const top = () => stack[stack.length - 1];
 function go(s, p = {}) { stack.push({ s, ...p }); haptic('selection'); render(true); }
 function back() { if (stack.length > 1) { stack.pop(); render(true); } }
-function home() { stack.length = 1; render(true); }
+function home() { stack.length = 1; stack[0].focus = 0; render(true); }
 function toast(t) { toastEl.textContent = t; toastEl.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => toastEl.classList.remove('on'), 1900); }
 
 const win = (title, body, right = '') => `<div class="win"><div class="wh"><span>${title}</span>${right ? `<span class="r">${right}</span>` : ''}</div><div class="wb">${body}</div></div>`;
@@ -782,34 +782,55 @@ view.addEventListener('input', e => { if (e.target.id === 'findQ') { top().q = e
 document.addEventListener('focusin', e => { if (e.target.matches('input,textarea')) document.body.classList.add('typing'); });
 document.addEventListener('focusout', () => setTimeout(() => { if (!document.activeElement?.matches('input,textarea')) document.body.classList.remove('typing'); }, 50));
 
-/* the trackpad: push a direction to move, press to pick; keep pushing to repeat */
-const pad = document.getElementById('pad');
-let pStart = null, holdT = 0, repT = 0, repeated = false;
+/* the trackball: drag your thumb across it in any direction and the highlight follows, one step per
+   short slide (shorter when you flick fast), with a tick each step. A tap with no slide picks.
+   Holding still on an edge keeps moving that way. The ball's dots roll under your thumb. */
+const pad = document.getElementById('pad'), ball = pad.querySelector('span');
+const STEP = 22;   // px of travel per step at a calm speed
+let P = null, holdT = 0, repT = 0;
 const nudge = c => { pad.className = c; clearTimeout(nudge.t); nudge.t = setTimeout(() => pad.className = '', 110); };
-const dirAt = (e, s) => {
+const edgeDir = e => {
   const r = pad.getBoundingClientRect(), px = (e.clientX - r.left) / r.width - .5, py = (e.clientY - r.top) / r.height - .5;
-  let vx = e.clientX - s.x, vy = e.clientY - s.y;
-  if (Math.hypot(vx, vy) < 8) { if (Math.max(Math.abs(px), Math.abs(py)) < .26) return ''; vx = px; vy = py; }
-  return Math.abs(vx) > Math.abs(vy) ? (vx > 0 ? 'right' : 'left') : (vy > 0 ? 'down' : 'up');
+  if (Math.max(Math.abs(px), Math.abs(py)) < .26) return '';
+  return Math.abs(px) > Math.abs(py) ? (px > 0 ? 'right' : 'left') : (py > 0 ? 'down' : 'up');
 };
+const roll = (x, y) => { ball.style.backgroundPosition = `${x}px ${y}px`; };
+const stopRepeat = () => { clearTimeout(holdT); clearInterval(repT); };
 pad.addEventListener('pointerdown', e => {
-  e.preventDefault(); pStart = { x: e.clientX, y: e.clientY, e }; repeated = false; pad.setPointerCapture?.(e.pointerId);
-  clearTimeout(holdT); clearInterval(repT);
-  holdT = setTimeout(() => {
-    const d = dirAt(pStart.e, pStart); if (!d) return;
-    repeated = true; let n = 0;
+  e.preventDefault(); pad.setPointerCapture?.(e.pointerId); stopRepeat();
+  P = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, lt: performance.now(), ax: 0, ay: 0, rx: 0, ry: 0, moved: 0, steps: 0, repeated: false, e };
+  holdT = setTimeout(() => {      // pressing and holding on an edge: keep going, faster after a bit
+    if (!P || P.moved > 6) return; const d = edgeDir(P.e); if (!d) return;
+    P.repeated = true; let n = 0;
     repT = setInterval(() => { move(d); nudge(d); if (++n === 6) { clearInterval(repT); repT = setInterval(() => { move(d); nudge(d); }, 80); } }, 160);
   }, 380);
 });
-pad.addEventListener('pointermove', e => { if (pStart) pStart.e = e; });
+pad.addEventListener('pointermove', e => {
+  if (!P) return; P.e = e;
+  const dx = e.clientX - P.lx, dy = e.clientY - P.ly, t = performance.now(), dt = Math.max(1, t - P.lt);
+  P.lx = e.clientX; P.ly = e.clientY; P.lt = t;
+  P.moved += Math.hypot(dx, dy); P.rx += dx * .6; P.ry += dy * .6; roll(P.rx, P.ry);
+  if (P.moved > 6) clearTimeout(holdT);
+  if (P.repeated) return;
+  // flick faster → shorter steps (like a trackball spinning)
+  const speed = Math.hypot(dx, dy) / dt, step = speed > 1.2 ? STEP * .45 : speed > .6 ? STEP * .7 : STEP;
+  P.ax += dx; P.ay += dy;
+  // follow the stronger axis so a slightly crooked swipe still goes straight
+  while (Math.abs(P.ax) >= step || Math.abs(P.ay) >= step) {
+    if (Math.abs(P.ax) >= Math.abs(P.ay)) { const d = P.ax > 0 ? 'right' : 'left'; P.ax -= Math.sign(P.ax) * step; P.ay *= .5; move(d); nudge(d); }
+    else { const d = P.ay > 0 ? 'down' : 'up'; P.ay -= Math.sign(P.ay) * step; P.ax *= .5; move(d); nudge(d); }
+    P.steps++;
+  }
+});
 const endPad = e => {
-  clearTimeout(holdT); clearInterval(repT);
-  if (!pStart) return; const s = pStart; pStart = null;
-  if (repeated) return;
-  const d = dirAt(e, s); if (d) { move(d); nudge(d); } else { press(); nudge('press'); }
+  stopRepeat(); if (!P) return; const p = P; P = null;
+  if (p.repeated || p.steps) return;
+  if (p.moved < 8) { const d = edgeDir(e); if (d) { move(d); nudge(d); } else { press(); nudge('press'); } return; }
+  // a short slide that didn't reach a full step still counts as one
+  const d = Math.abs(p.ax) > Math.abs(p.ay) ? (p.ax > 0 ? 'right' : 'left') : (p.ay > 0 ? 'down' : 'up'); move(d); nudge(d);
 };
 pad.addEventListener('pointerup', endPad);
-pad.addEventListener('pointercancel', () => { clearTimeout(holdT); clearInterval(repT); pStart = null; });
+pad.addEventListener('pointercancel', () => { stopRepeat(); P = null; });
 pad.addEventListener('keydown', e => { const d = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[e.key]; if (d) { e.preventDefault(); move(d); nudge(d); } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); press(); nudge('press'); } });
 document.getElementById('kBack').addEventListener('click', () => { haptic('selection'); back(); });
 document.getElementById('kHome').addEventListener('click', () => { haptic('selection'); home(); });

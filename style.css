@@ -19,9 +19,9 @@ button{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent}
 body.typing #keys{display:none}
 .key{width:66px;height:40px;border:0;border-radius:6px;background:#3a3a3e;color:#cfcfd4;box-shadow:inset 0 -3px 0 #141416;font:10px var(--px);cursor:pointer}
 .key:active{transform:translateY(2px);box-shadow:inset 0 -1px 0 #141416}
-#pad{width:78px;height:60px;border:0;border-radius:15px;cursor:pointer;touch-action:none;display:flex;align-items:center;justify-content:center;
+#pad{width:84px;height:64px;border:0;border-radius:15px;cursor:pointer;touch-action:none;display:flex;align-items:center;justify-content:center;
   background:radial-gradient(circle at 40% 30%,#4d4d53,#232326 70%);box-shadow:0 0 0 3px #111,0 0 0 5px #3a3a3e,inset 0 2px 0 rgba(255,255,255,.12);transition:transform .08s}
-#pad span{width:36px;height:26px;border-radius:8px;background-image:radial-gradient(rgba(255,255,255,.16) 1px,transparent 1.4px);background-size:4px 4px}
+#pad span{width:44px;height:34px;border-radius:12px;background-image:radial-gradient(rgba(255,255,255,.2) 1px,transparent 1.4px);background-size:4px 4px;box-shadow:inset 0 0 8px rgba(0,0,0,.6)}
 #pad.up{transform:translateY(-3px)}#pad.down{transform:translateY(3px)}#pad.left{transform:translateX(-3px)}#pad.right{transform:translateX(3px)}#pad.press{transform:scale(.94)}
 
 /* windows */
