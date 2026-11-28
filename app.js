@@ -12,7 +12,7 @@ const DEFAULTS = {
   dismissed: [], restUntil: 0, run: null, focus: null, notifyAsked: false,
   settings: { startNotAt: true, showFree: true, suggestGaps: true, waitingCheck: true, showRealTime: false,
     buffer: 10, headsUp: 10, nudgeEvery: 3, quiet: true, quietStart: '23:30', quietEnd: '07:00',
-    ink: '#b4b4b4', accent: '#ffd23f', haptics: true, travelMode: 'drive' }
+    ink: '#b4b4b4', accent: '#ffd23f', haptics: true, brain: 'auto', travelMode: 'drive' }
 };
 const load = () => {
   try {
@@ -52,6 +52,7 @@ const inQuiet = t => {
 /* ---------------- native bridge ---------------- */
 const MH = window.webkit?.messageHandlers;
 const NATIVE = !!MH?.jotitNotify;
+const brainCall = (op, body = {}) => { try { return Promise.resolve(MH.jotitBrain.postMessage({ op, ...body })); } catch (e) { return Promise.resolve(null); } };
 const canvasCall = (op, body = {}) => { try { return Promise.resolve(MH.jotitCanvas.postMessage({ op, ...body })); } catch (e) { return Promise.resolve(null); } };
 const placesCall = (op, body = {}) => { try { return Promise.resolve(MH.jotitPlaces.postMessage({ op, ...body })); } catch (e) { return Promise.resolve(null); } };
 const native = (op, body = {}) => { try { return Promise.resolve(MH.jotitNotify.postMessage({ op, ...body })); } catch (e) { return Promise.resolve(null); } };
@@ -287,10 +288,11 @@ SCREENS.home = () => {
   else if (nx) { label = 'NOW'; text = nx.label.charAt(0).toUpperCase() + nx.label.slice(1); }
   return { title: 'JOT-IT!', html: `
     <button class="win wb" style="border:0;text-align:left;cursor:pointer" data-f data-act="open" data-arg="today"><span class="lab">${esc(label)}</span><span class="h1">${esc(text)}</span></button>
+    <button class="dumpbar" data-f data-act="open" data-arg="dump">${icon('plus', '')}<b>BRAIN DUMP</b><span>say everything, I’ll sort it</span></button>
     <div class="tiles">${APPS.map(([n, g, s]) => `<button class="tile${s === 'jot' ? ' y' : ''}" data-f data-act="open" data-arg="${s}">${icon(g, '')}<b>${n}</b></button>`).join('')}</div>
     ${S.jots.filter(j => !j.done && !j.remindAt).length ? `<div class="note">${S.jots.filter(j => !j.done && !j.remindAt).length} jots in your inbox</div>` : ''}` };
 };
-ACT.open = s => go(s);
+ACT.open = s => { if (s === 'settings' && MH?.jotitBrain) brainStatus(); go(s); };
 
 /* TODAY: free time shown forwards */
 const busyLabel = b => b.type === 'work' ? 'AT WORK' : b.type === 'class' ? 'IN CLASS' : 'NOW';
@@ -372,6 +374,184 @@ SCREENS.due = v => {
 };
 ACT.openCanvas = u => canvasCall('open', { url: u });
 ACT.cvDone = id => { if (!S.canvas.done.includes(id)) S.canvas.done.push(id); native('done', { group: 'cv:' + id }); haptic('success'); toast('NICE. CROSSED OFF.'); save(); back(); };
+
+/* BRAIN DUMP: type or dictate everything at once. An AI (Apple's on-device model for quick dumps, Claude for
+   long or messy ones) splits it into cards — a one-time plan, a to-do, a routine, a plug-in plan or a jot.
+   Jot-It! then snaps each card into your week itself: it checks for clashes and finds free time, so the AI
+   never decides where things go. Nothing is saved until you tap SNAP. */
+const DUMP_KINDS = [['event', 'ONE-TIME', 'cal'], ['todo', 'TO-DO', 'check'], ['routine', 'ROUTINE', 'list'], ['plan', 'PLUG-IN', 'cal'], ['jot', 'JOT', 'plus']];
+const DOW3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const ymd = t => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const fromYmd = (s, hhmm = '12:00') => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); if (!m) return 0; return at(hhmm, new Date(+m[1], +m[2] - 1, +m[3], 12).getTime()); };
+const okTime = t => /^([01]?\d|2[0-3]):[0-5]\d$/.test(t || '') ? t.padStart(5, '0') : '';
+const dumpDay = t => { const d = dayKey(t); return d === dayKey() ? 'today' : d === dayKey(now() + 864e5) ? 'tomorrow' : DOW3[new Date(t).getDay()]; };
+const BRAIN_RULES = `You sort a messy brain dump from someone with ADHD into separate items for their planner app.
+Split the dump into one item per thing. Keep each title short, in their words (2-6 words, no dates or times in the title).
+kind:
+- "event": a one-time thing at a specific day (dentist Thursday 3pm). date = YYYY-MM-DD, time = HH:MM 24h if said (3ish = 15:00; "morning" = 09:00, "afternoon" = 14:00, "evening"/"tonight" = 19:00).
+- "todo": something to get done, maybe by a deadline (buy her gift before Saturday). due = YYYY-MM-DD of the deadline if said ("before Saturday" = the Friday before; "by Saturday" = that Saturday).
+- "routine": a new repeating habit (start going to the gym mon wed fri mornings). days = 0-6 (0 = Sunday), time if said, steps = the parts if they listed any.
+- "plan": something that repeats but hangs off their fixed schedule (pick up X after work on Mondays). after = the name of the fixed thing from their schedule, days = 0-6.
+- "jot": anything else: ideas, notes, things to remember, calls with no time.
+minutes = how long it takes if said or obvious (dentist 60, gym 60, call 15), else 0. place = where, if said, else "".
+Resolve weekdays to the NEXT matching date from today (if today is that weekday and the time hasn't passed, use today). Never invent things they didn't say.`;
+function dumpContext() {
+  const t = now(), lines = ['Today is ' + DAYNAMES[new Date(t).getDay()] + ' ' + ymd(t) + ', time ' + String(new Date(t).getHours()).padStart(2, '0') + ':' + String(new Date(t).getMinutes()).padStart(2, '0') + '.'];
+  lines.push('Next 8 days: ' + [...Array(8)].map((_, i) => DOW3[new Date(t + i * 864e5).getDay()] + ' ' + ymd(t + i * 864e5)).join(', ') + '.');
+  lines.push('Their fixed weekly schedule:');
+  for (let d = 1; d <= 7; d++) { const dow = d % 7, w = S.week.filter(x => (x.days || []).includes(dow)).sort((a, b) => a.start.localeCompare(b.start));
+    lines.push('  ' + DOW3[dow] + ': ' + (w.length ? w.map(x => x.name + ' ' + x.start + '-' + x.end).join(', ') : 'free')); }
+  if (S.planLib.length) lines.push('Plug-in plans: ' + S.planLib.map(p => p.name + (p.after ? ' after ' + (S.week.find(w => w.id === p.after)?.name || '') : ' at ' + p.time)).join('; ') + '.');
+  if (S.routines.length) lines.push('Routines: ' + S.routines.map(x => x.name + ' at ' + x.time).join('; ') + '.');
+  if (S.places?.length) lines.push('Saved places: ' + S.places.map(x => x.name).join(', ') + '.');
+  return lines.join('\n');
+}
+/* No AI available (or it failed): a simple local sorter, so a dump is never lost. */
+const WD = { sun: 0, sunday: 0, mon: 1, monday: 1, tue: 2, tues: 2, tuesday: 2, wed: 3, weds: 3, wednesday: 3, thu: 4, thur: 4, thurs: 4, thursday: 4, fri: 5, friday: 5, sat: 6, saturday: 6 };
+function localSort(text) {
+  const parts = text.split(/\n|;|,|\.\s|\band then\b|\balso\b/i).map(x => x.trim()).filter(x => x.length > 1);
+  const nextDow = (dow, t = now()) => { let d = (dow - new Date(t).getDay() + 7) % 7; return t + d * 864e5; };
+  return parts.map(raw => {
+    const low = raw.toLowerCase(), it = { kind: 'jot', title: raw, date: '', time: '', minutes: 0, days: [], due: '', place: '', after: '', steps: [] };
+    const tm = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a|p|ish)?\b/.exec(low.replace(/\b(mon|tue|wed|thu|fri|sat|sun)\w*/g, ''));
+    if (tm && (tm[3] || tm[2])) { let h = +tm[1]; const ap = tm[3] || ''; if (/^p/.test(ap) && h < 12) h += 12; if ((ap === 'ish' || !ap) && h >= 1 && h <= 7) h += 12; if (h < 24) it.time = String(h).padStart(2, '0') + ':' + (tm[2] || '00'); }
+    else if (/\bmorning/.test(low)) it.time = '09:00'; else if (/\b(tonight|evening)/.test(low)) it.time = '19:00'; else if (/\bafternoon/.test(low)) it.time = '14:00';
+    const days = [...new Set([...low.matchAll(/\b(sun|mon|tue|tues|wed|weds|thu|thur|thurs|fri|sat)(?:day|nesday|sday|rsday|urday)?s?\b/g)].map(m => WD[m[1]]))];
+    const rep = /\bevery\b|\b(mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays)\b|\bdaily\b|\bstart (going|doing)\b|\bhabit\b/.test(low);
+    if (rep) { it.kind = /\bafter (work|class)\b/.test(low) ? 'plan' : 'routine'; it.days = days.length ? days : [0, 1, 2, 3, 4, 5, 6]; if (it.kind === 'plan') it.after = /after work/.test(low) ? 'Work' : 'Class'; }
+    else if (/\b(before|by)\b/.test(low) && (days.length || /tomorrow|today/.test(low))) { it.kind = 'todo'; const base = /tomorrow/.test(low) ? now() + 864e5 : /today/.test(low) ? now() : nextDow(days[0], now() + 864e5); it.due = ymd(/\bbefore\b/.test(low) ? base - 864e5 : base); }
+    else if (days.length || /\b(today|tomorrow|tonight)\b/.test(low)) { it.kind = 'event'; const base = /tomorrow/.test(low) ? now() + 864e5 : /today|tonight/.test(low) ? now() : nextDow(days[0]); it.date = ymd(base); if (!it.time) it.kind = 'todo', it.due = it.date, it.date = ''; }
+    else if (/\b(buy|get|finish|send|email|pay|book|clean|do|study|submit|pick up|return)\b/.test(low)) it.kind = 'todo';
+    it.title = raw.replace(/\b(on |at |by |before |every )?(sun|mon|tue|tues|wed|weds|thu|thur|thurs|fri|sat)\w*\b/gi, '').replace(/\b(at )?\d{1,2}(:\d{2})?\s*(am|pm|ish)?\b/gi, '').replace(/\b(today|tomorrow|tonight|morning|mornings)\b/gi, '').replace(/\s{2,}/g, ' ').replace(/[\s,-]+$/, '').trim() || raw;
+    return it;
+  });
+}
+/* Free time: the first gap of `mins` from `from`, between 8am and 10pm, before `until`. Counts your fixed week,
+   plans, one-offs (with getting ready + travel) and routines. */
+function busyBlocks(day) {
+  const out = dayItems(day).map(x => [x.at - ((+x.prep || 0) + (+x.travel || 0)) * MIN, x.end, x.name, x.at]);
+  for (const r of S.routines) if ((r.days || []).includes(new Date(day).getDay())) { const t = at(routineTime(r, day), day); out.push([t, t + routineMins(r) * MIN, r.name + ' routine', t]); }
+  return out.sort((a, b) => a[0] - b[0]);
+}
+function freeSlot(from, mins, until = from + 8 * 864e5, dayStart = '08:00', dayEnd = '22:00') {
+  const q = t => Math.ceil(t / (15 * MIN)) * 15 * MIN;
+  for (let d = 0; d < 9; d++) {
+    const day = at('12:00', from + d * 864e5), lo = Math.max(at(dayStart, day), from), hi = Math.min(at(dayEnd, day), until);
+    let t = q(lo);
+    for (const [a, b] of busyBlocks(day)) { if (t + mins * MIN <= a) break; if (b > t) t = q(b); }
+    if (t + mins * MIN <= hi) return t;
+    if (at(dayStart, day) > until) return 0;
+  }
+  return 0;
+}
+const clashAt = (t, mins) => busyBlocks(t).find(([a, b]) => t < b && t + mins * MIN > a);
+/* Turn one AI item into a card: where it lands, and anything to watch out for. */
+function snapCard(it) {
+  const c = { kind: DUMP_KINDS.some(k => k[0] === it.kind) ? it.kind : 'jot', title: String(it.title || '').trim().slice(0, 80), mins: Math.max(0, Math.min(600, +it.minutes || 0)),
+    date: it.date || '', time: okTime(it.time), days: [...new Set((it.days || []).map(Number).filter(d => d >= 0 && d <= 6))].sort(), due: it.due || '', place: String(it.place || ''), after: String(it.after || ''),
+    steps: (it.steps || []).map(x => String(x).trim()).filter(Boolean).slice(0, 12), on: true, warn: '', fix: null, when: '' };
+  if (!c.title) c.title = 'Untitled';
+  if (c.kind === 'event' && !(fromYmd(c.date) && c.time)) { c.kind = 'todo'; c.due ||= c.date; }       // no clear time → a to-do
+  if (c.kind === 'plan' && !S.week.some(w => lower(w.name) === lower(c.after))) { c.kind = c.time ? 'routine' : 'todo'; if (c.kind === 'routine' && !c.days.length) c.days = [0, 1, 2, 3, 4, 5, 6]; }
+  if (c.kind === 'event') {
+    c.mins ||= 60; c.t = fromYmd(c.date, c.time);
+    const hit = clashAt(c.t, c.mins);
+    c.when = dumpDay(c.t) + ' ' + clock(c.t);
+    if (c.t < now()) c.warn = 'That time has passed';
+    else if (hit) { const alt = freeSlot(Math.max(now(), at(c.time, c.t) - 3 * 36e5), c.mins); c.warn = 'Clashes with ' + hit[2] + ' (' + clockShort(hit[3]) + '–' + clockShort(hit[1]) + ')'; if (alt) c.fix = { t: alt, label: 'MOVE TO ' + dumpDay(alt).toUpperCase() + ' ' + clock(alt) }; }
+  } else if (c.kind === 'todo') {
+    c.mins ||= 30; const dueT = c.due ? fromYmd(c.due, '22:00') : 0;
+    c.t = freeSlot(now() + 30 * MIN, c.mins, dueT || undefined) || (dueT ? Math.max(now() + 60 * MIN, dueT - 864e5) : 0);
+    c.when = (c.t ? 'remind ' + dumpDay(c.t) + ' ' + clock(c.t) + ' (free)' : 'in your inbox') + (dueT ? ' · due ' + dumpDay(dueT) : '');
+    if (dueT && dueT < now()) c.warn = 'The deadline has passed';
+  } else if (c.kind === 'routine') {
+    if (!c.days.length) c.days = [0, 1, 2, 3, 4, 5, 6];
+    if (!c.steps.length) c.steps = [c.title];
+    c.mins ||= 30; const per = Math.max(1, Math.round(c.mins / c.steps.length));
+    c.stepObjs = c.steps.map(n => ({ name: n, mins: per }));
+    c.time ||= '08:00'; c.at = {};
+    const dup = S.routines.find(x => lower(x.name) === lower(c.title));
+    const clashes = [];
+    for (const dow of c.days) {
+      const day = at('12:00', now() + ((dow - new Date().getDay() + 7) % 7 || 7) * 864e5), t = at(c.time, day), hit = clashAt(t, c.mins);
+      if (hit) { const alt = freeSlot(at('06:00', day), c.mins, at('22:00', day), '06:00'); if (alt) c.at[dow] = ymdTime(alt); clashes.push(DOW3[dow] + ' (' + hit[2] + ')'); }
+    }
+    c.when = dayList(c.days) + ' · ' + clock(at(c.time));
+    if (dup) c.warn = 'You already have a ' + dup.name + ' routine';
+    else if (clashes.length) { c.warn = 'Clashes on ' + clashes.join(', '); if (Object.keys(c.at).length) c.fix = { at: c.at, label: 'USE FREE TIMES THOSE DAYS: ' + Object.entries(c.at).map(([d, t]) => DOW3[d] + ' ' + clockShort(at(t))).join(', ') }; }
+    c.at = {};
+  } else if (c.kind === 'plan') {
+    const w = S.week.find(x => lower(x.name) === lower(c.after) && (!c.days.length || c.days.some(d => (x.days || []).includes(d))));
+    c.afterId = w?.id || S.week.find(x => lower(x.name) === lower(c.after)).id;
+    if (!c.days.length) c.days = (w || {}).days || [];
+    c.mins ||= 30; c.when = 'after ' + c.after + ' · ' + dayList(c.days);
+  } else c.when = 'in your inbox';
+  return c;
+}
+const ymdTime = t => String(new Date(t).getHours()).padStart(2, '0') + ':' + String(new Date(t).getMinutes()).padStart(2, '0');
+
+SCREENS.dump = v => {
+  if (v.cards) {
+    const n = v.cards.filter(c => c.on).length;
+    return { title: '< BRAIN DUMP', html: `
+      <div class="note">${v.engine === 'claude' ? 'Sorted by Claude.' : v.engine === 'device' ? 'Sorted on your iPhone.' : 'Sorted offline (no AI).'} Check the cards, then snap.</div>
+      ${v.cards.map((c, i) => `<div class="win dcard${c.on ? '' : ' off'}"><div class="wh"><span>${DUMP_KINDS.find(k => k[0] === c.kind)[1]}</span><span class="r"><button class="link" data-f data-act="dumpOn" data-arg="${i}">${c.on ? 'SKIP' : 'KEEP'}</button></span></div><div class="wb">
+        <span class="h2">${esc(c.title)}</span><span class="s">${esc(c.when)}</span>
+        ${c.kind === 'routine' ? `<span class="s">${c.stepObjs.map(x => esc(x.name)).join(' › ')}</span>` : ''}
+        ${c.warn ? `<span class="warn">! ${esc(c.warn)}</span>` : ''}
+        ${c.fix && c.on ? `<div class="chips"><button class="chip${c.useFix ? ' on' : ''}" data-f data-act="dumpFix" data-arg="${i}">${esc(c.fix.label)}</button></div>` : ''}
+        ${c.on ? `<div class="chips">${DUMP_KINDS.map(([k, l]) => `<button class="chip${c.kind === k ? ' on' : ''}" data-f data-act="dumpKind" data-arg="${i}:${k}">${l}</button>`).join('')}</div>` : ''}
+      </div></div>`).join('')}
+      <div class="btns wide">${btn('START OVER', 'dumpRedo')}${btn(n ? 'SNAP ' + n + ' INTO MY WEEK' : 'NOTHING TO SNAP', 'dumpSnap', '', 'go')}</div>` };
+  }
+  return { title: '< BRAIN DUMP', html: `
+    ${win('EMPTY YOUR HEAD', `<textarea class="in dumpin" id="dumpText" data-f placeholder="dentist thurs 3ish, buy her gift before sat, start gym mon wed fri mornings, call mom…" aria-label="Brain dump">${esc(v.draft || '')}</textarea>
+      <span class="s">Type or use the mic on the keyboard. Messy is fine, I’ll sort it.</span>
+      <div class="btns wide">${btn(v.busy ? 'SORTING…' : 'SORT IT', 'dumpSort', '', 'go')}</div>`)}` };
+};
+ACT.dumpSort = async () => {
+  const v = top(); if (v.busy) return;
+  const text = (document.getElementById('dumpText')?.value || '').trim(); v.draft = text;
+  if (!text) { toast('DUMP SOMETHING FIRST'); return; }
+  v.busy = true; render();
+  let items = null, engine = 'local';
+  if (MH?.jotitBrain) {
+    const r = await brainCall('sort', { text, context: dumpContext(), rules: BRAIN_RULES, prefer: S.settings.brain || 'auto' });
+    if (r?.items?.length) { items = r.items; engine = r.engine; } else if (r?.error && r.error !== 'no-ai') toast(String(r.error).toUpperCase().slice(0, 40));
+  }
+  if (!items) items = localSort(text);
+  if (top() !== v) return;
+  v.busy = false; v.engine = engine; v.cards = items.slice(0, 20).map(snapCard); haptic('success'); render();
+};
+ACT.dumpOn = i => { const c = top().cards[+i]; c.on = !c.on; render(); };
+ACT.dumpFix = i => { const c = top().cards[+i]; c.useFix = !c.useFix; render(); };
+ACT.dumpKind = a => { const [i, k] = a.split(':'), v = top(), c = v.cards[+i]; v.cards[+i] = snapCard({ ...c, kind: k, minutes: c.mins, date: c.date || (c.t ? ymd(c.t) : ''), time: c.time || (c.t ? ymdTime(c.t) : ''), due: c.due || (c.kind === 'event' ? c.date : ''), after: c.after || (k === 'plan' ? 'Work' : ''), steps: c.kind === 'routine' ? c.steps : [] }); render(); };
+ACT.dumpRedo = () => { const v = top(); v.cards = null; render(); };
+ACT.dumpSnap = () => {
+  const v = top(), cards = v.cards.filter(c => c.on); if (!cards.length) { back(); return; }
+  for (const c of cards) {
+    if (c.kind === 'event') { const t = c.useFix && c.fix ? c.fix.t : c.t; S.events.push({ id: uid(), name: c.title, at: t, mins: c.mins, prep: 10, travel: c.place ? 15 : 0, place: '', readied: false }); }
+    else if (c.kind === 'todo') S.jots.push({ id: uid(), text: c.title, kind: 'todo', created: now(), remindAt: c.t || 0, due: c.due ? fromYmd(c.due, '22:00') : 0, est: c.mins, done: 0 });
+    else if (c.kind === 'routine') S.routines.push({ id: uid(), created: now(), name: c.title, time: c.time, at: c.useFix && c.fix ? { ...c.fix.at } : {}, doneBy: '', days: c.days, steps: c.stepObjs, shift: null });
+    else if (c.kind === 'plan') S.planLib.push({ id: uid(), name: c.title, after: c.afterId, time: '12:00', days: c.days, on: true, plugged: [], travel: 15, prep: 0, mins: c.mins });
+    else S.jots.push({ id: uid(), text: c.title, kind: 'unsure', created: now(), remindAt: 0, est: 15, done: 0 });
+  }
+  haptic('success'); toast('SNAPPED ' + cards.length + ' INTO YOUR WEEK'); save(); back();
+};
+/* settings: which brain sorts the dump */
+function brainSettings() {
+  const st = S.brainStatus || {}, pick = S.settings.brain || 'auto';
+  if (!MH?.jotitBrain) return '<span class="t">Open Jot-It! on your iPhone to use AI sorting. Here it sorts with simple rules.</span>';
+  return `<span class="t">On-device: ${st.device === 'available' ? 'ready' : st.device === 'off' ? 'turn on Apple Intelligence in Settings' : st.device === 'unsupported' ? 'needs iPhone 15 Pro or newer + iOS 26' : st.device === 'loading' ? 'getting ready…' : 'checking…'}</span>
+    <span class="t">Claude: ${st.claude ? 'connected (key in your Keychain)' : 'not connected'}</span>
+    <span class="lab">SORT WITH</span><div class="chips">${[['auto', 'AUTO'], ['device', 'ON-DEVICE'], ['claude', 'CLAUDE']].map(([k, l]) => `<button class="chip${pick === k ? ' on' : ''}" data-f data-act="brainPick" data-arg="${k}">${l}</button>`).join('')}</div>
+    <span class="s">Auto uses your iPhone for quick dumps and Claude for long or messy ones, or when the iPhone can’t.</span>
+    <div class="btns">${st.claude ? btn('DISCONNECT CLAUDE', 'brainDisconnect') : btn('CONNECT CLAUDE', 'brainConnect', '', 'y')}</div>`;
+}
+const brainStatus = () => brainCall('status').then(r => { if (r) { S.brainStatus = r; if (stack.at(-1)?.s === 'settings') render(); } });
+ACT.brainPick = k => { S.settings.brain = k; save(); render(); };
+ACT.brainConnect = () => brainCall('connect').then(r => { if (r?.claude) toast('CLAUDE CONNECTED'); else if (r?.error) toast(String(r.error).toUpperCase().slice(0, 40)); brainStatus(); });
+ACT.brainDisconnect = () => brainCall('disconnect').then(brainStatus);
 
 /* WIDGETS: match your wallpaper. Screenshot an empty Home Screen page, drag a box where each widget sits,
    then pick that spot on the widget (long-press › Edit Widget). The app cuts the slices; widgets draw them behind. */
@@ -478,7 +658,7 @@ ACT.openJot = id => go('jotItem', { id });
 SCREENS.jotItem = (v) => {
   const j = S.jots.find(x => x.id === v.id); if (!j) return { title: '< JOT', html: '<div class="empty">Gone.</div>' };
   return { title: '< JOT', html: `
-    ${win(j.kind === 'unsure' ? 'NOT SURE' : j.kind.toUpperCase(), `<span class="h1">${esc(j.text)}</span><span class="s">Jotted ${dayName(j.created)} ${clock(j.created)}${j.remindAt ? ' · reminder ' + clock(j.remindAt) : ''}</span>`)}
+    ${win(j.kind === 'unsure' ? 'NOT SURE' : j.kind.toUpperCase(), `<span class="h1">${esc(j.text)}</span><span class="s">Jotted ${dumpDay(j.created)} ${clock(j.created)}${j.remindAt ? ' · reminder ' + clock(j.remindAt) : ''}</span>`)}
     ${win('ABOUT HOW LONG?', `<div class="chips">${[5, 15, 30, 60].map(m => `<button class="chip${(+j.est || 15) === m ? ' on' : ''}" data-f data-act="jotEst" data-arg="${m}">${m} MIN</button>`).join('')}</div><span class="s">Helps me suggest it when it fits your free time.</span>`)}
     <div class="btns wide">${btn('DELETE', 'delJot', j.id)}${btn('REMIND 1H', 'jotLater', j.id)}${btn('DONE', 'doneJotBack', j.id, 'go')}</div>` };
 };
@@ -527,7 +707,7 @@ SCREENS.plans = () => {
     <div class="btns wide">${btn('ADD TO MY WEEK', 'editWeek', '')}</div>
     ${win('PLUG-IN PLANS', S.planLib.length ? `<div class="list">${S.planLib.map(p => `<div class="row" style="align-items:center;gap:8px"><button class="li" style="flex:1" data-f data-act="editPlug" data-arg="${p.id}"><span>${esc(p.name)}<span class="sub">${p.after && anchor(p) ? 'after ' + esc(lower(anchor(p).name)) : clock(at(p.time || '12:00'))} · ${p.on && p.days.length ? dayList(p.days) : 'not repeating'}${(p.plugged || []).includes(dk) ? ' · TODAY' : ''}</span></span></button><button class="tog${p.on ? ' on' : ''}" data-f data-act="togPlug" data-arg="${p.id}" aria-pressed="${!!p.on}">${p.on ? 'ON' : 'OFF'}</button></div>`).join('')}</div><span class="s">Switch one off for a week, or plug it into just today.</span>` : '<div class="empty">Things you do sometimes, like picking someone up. Plug them in when you need them.</div>')}
     <div class="btns wide">${btn('NEW PLUG-IN', 'editPlug', '')}</div>
-    ${win('ONE-TIME', once.length ? `<div class="list">${once.map(e => `<button class="li" data-f data-act="editPlan" data-arg="${e.id}"><span>${esc(e.name)}<span class="sub">${dayName(e.at)}</span></span><span class="r">${clock(e.at)}</span></button>`).join('')}</div>` : '<div class="empty">Nothing one-off coming up.</div>')}
+    ${win('ONE-TIME', once.length ? `<div class="list">${once.map(e => `<button class="li" data-f data-act="editPlan" data-arg="${e.id}"><span>${esc(e.name)}<span class="sub">${dumpDay(e.at)}</span></span><span class="r">${clock(e.at)}</span></button>`).join('')}</div>` : '<div class="empty">Nothing one-off coming up.</div>')}
     <div class="btns wide">${btn('ADD ONE-TIME PLAN', 'newPlan', '', 'go')}</div>` };
 };
 const placeChips = v => S.places.length ? `<span class="lab">WHERE</span><div class="chips"><button class="chip${!v.place ? ' on' : ''}" data-f data-act="formOpt" data-arg="place:">NOT SET</button>${S.places.map(p => `<button class="chip${v.place === p.id ? ' on' : ''}" data-f data-act="formOpt" data-arg="place:${p.id}">${esc(p.name.toUpperCase())}</button>`).join('')}</div><span class="s">With a place, travel time comes live from Apple Maps.</span>` : '';
@@ -749,6 +929,7 @@ SCREENS.settings = () => {
     ${win('PLACES', `${S.places.length ? `<div class="list">${S.places.map(p => `<button class="li" data-f data-act="editPlace" data-arg="${p.id}"><span>${esc(p.name)}<span class="sub">${esc(p.addr || '')}</span></span><span class="r">${icon('next')}</span></button>`).join('')}</div>` : `<span class="t">${MH?.jotitPlaces ? 'Save work, school and the places you go, and travel time comes live from Apple Maps.' : 'Places and live travel time work in the iPhone app.'}</span>`}
       <span class="lab">I GET AROUND BY</span><div class="chips">${[['drive', 'DRIVING'], ['transit', 'TRANSIT'], ['walk', 'WALKING']].map(([k, l]) => `<button class="chip${(s.travelMode || 'drive') === k ? ' on' : ''}" data-f data-act="travelMode" data-arg="${k}">${l}</button>`).join('')}</div>
       ${MH?.jotitPlaces ? `<div class="btns">${btn('ADD A PLACE', 'editPlace', '', 'y')}</div>` : ''}`)}
+    ${win('BRAIN DUMP', brainSettings())}
     ${win('WIDGETS', `<span class="t">Make Home Screen widgets look see-through by matching your wallpaper.</span><div class="btns">${btn(S.wall.spots.length ? 'EDIT SPOTS (' + S.wall.spots.length + ')' : 'SET UP', 'open', 'wall', 'y')}</div>`)}
     ${win('BEFORE YOU LEAVE LIST', `<textarea class="in" id="leaveList" data-f aria-label="Before you leave list, one per line">${esc(S.leave.list.join('\n'))}</textarea><div class="btns">${btn('SAVE LIST', 'saveLeave')}</div>`)}
     ${win('LOOK', `<span class="lab">SCREEN</span><div class="chips">${['#b4b4b4', '#9fb0d8', '#c7b0dc', '#b7cfa6'].map(c => `<button class="chip${s.ink === c ? ' on' : ''}" data-f data-act="ink" data-arg="${c}" style="box-shadow:inset 0 0 0 2px #000,inset 0 0 0 8px ${c}" aria-label="Screen tint ${c}">${s.ink === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>
@@ -964,5 +1145,5 @@ if (NATIVE) {
   syncReminders();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { updateEtas(); syncWidget(true); if (S.canvas.connected && now() - S.canvas.fetched > 30 * MIN) syncCanvas(); render(); if (NATIVE) native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); }); syncReminders(); } });
-window.jotitDebug = { S, buildSchedule, starts, nextStart, routineTime, suggestionsFor, go, render, save, updateEtas };
+window.jotitDebug = { S, buildSchedule, starts, nextStart, routineTime, suggestionsFor, go, render, save, updateEtas, top, freeSlot, localSort };
 })();

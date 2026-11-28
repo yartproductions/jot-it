@@ -17,6 +17,7 @@ struct JotItWebView: UIViewRepresentable {
         controller.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "jotitNotify")
         controller.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "jotitCanvas")
         controller.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "jotitPlaces")
+        controller.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "jotitBrain")
         controller.add(context.coordinator, name: "jotitHaptics")
         let config = WKWebViewConfiguration()
         config.userContentController = controller
@@ -72,6 +73,7 @@ struct JotItWebView: UIViewRepresentable {
             }
             if message.name == "jotitCanvas" { canvas(op, body, replyHandler); return }
             if message.name == "jotitPlaces" { places(op, body, replyHandler); return }
+            if message.name == "jotitBrain" { brain(op, body, replyHandler); return }
             let r = JotItReminders.shared
             switch op {
             case "permission": r.requestPermission { ok in replyHandler(["granted": ok], nil) }
@@ -98,6 +100,22 @@ struct JotItWebView: UIViewRepresentable {
             case "open":
                 if let s = body["url"] as? String, let u = URL(string: s), u.scheme == "https" { UIApplication.shared.open(u) }
                 reply(["ok": true], nil)
+            default: reply(nil, "unknown op")
+            }
+        }
+
+        // brain dump: sort with Apple's on-device model or Claude (key in the Keychain)
+        private func brain(_ op: String, _ body: [String: Any], _ reply: @escaping (Any?, String?) -> Void) {
+            let b = JotItBrain.shared
+            switch op {
+            case "status": reply(b.status(), nil)
+            case "connect":
+                let presenter = webView?.window?.rootViewController.map { vc -> UIViewController in var top = vc; while let p = top.presentedViewController { top = p }; return top }
+                b.connect(from: presenter) { ok, err in reply(["claude": ok, "error": err ?? ""], nil) }
+            case "disconnect": b.disconnect(); reply(b.status(), nil)
+            case "sort":
+                b.sort(text: body["text"] as? String ?? "", context: body["context"] as? String ?? "",
+                       rules: body["rules"] as? String ?? "", prefer: body["prefer"] as? String ?? "auto") { reply($0, nil) }
             default: reply(nil, "unknown op")
             }
         }

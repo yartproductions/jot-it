@@ -107,3 +107,12 @@ textarea.in{min-height:92px;resize:none;background:repeating-linear-gradient(#ff
 .spotbox{position:absolute;box-shadow:inset 0 0 0 2px #fff,0 0 0 2px #000;background:rgba(255,255,255,.12);cursor:grab;touch-action:none}
 .spotbox.cur{box-shadow:inset 0 0 0 3px var(--accent),0 0 0 2px #000;background:rgba(255,210,63,.18)}
 .spotbox b{position:absolute;left:4px;top:4px;font:10px var(--px);font-weight:400;line-height:1;background:#000;color:#fff;padding:3px 4px}
+
+/* brain dump */
+.dumpbar{width:100%;border:0;background:var(--accent);box-shadow:var(--ring);display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:10px;padding:10px 12px;margin:6px 0 18px;text-align:left;cursor:pointer}
+.dumpbar svg{width:28px;height:28px;grid-row:span 2}.dumpbar b{font:13px var(--px);font-weight:400}.dumpbar span{font:9px var(--px);opacity:.75}
+.dumpin{min-height:180px}
+.dcard.off{opacity:.45}
+.dcard .h2{display:block;font:14px var(--px);margin-bottom:4px}
+.warn{display:block;font:10px var(--px);color:#c0392b;margin:6px 0 2px}
+.dcard .chips{gap:6px}.dcard .chip{min-height:30px;padding:0 7px;font-size:9px}

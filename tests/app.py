@@ -38,10 +38,10 @@ with sync_playwright() as p:
         pg.mouse.up(); pg.wait_for_timeout(120)
     pg.evaluate("document.querySelector('.foc')&&document.querySelector('.foc').classList.remove('foc')")
     pg.click('#kHome'); pg.wait_for_timeout(100)
-    drag(0, 4, 17)   # 68px slowly ≈ 3 steps down from the top
-    check('dragging the trackball down moves the highlight step by step', 'PLANS' in pg.inner_text('.foc'), pg.inner_text('.foc'))
+    drag(0, 4, 17)   # 68px slowly ≈ 3 steps down from the top (card › dump › TODAY › ROUTINES)
+    check('dragging the trackball down moves the highlight step by step', 'ROUTINES' in pg.inner_text('.foc'), pg.inner_text('.foc'))
     drag(4, 0, 7)    # 28px right ≈ 1 step
-    check('…and sideways', 'SETTINGS' in pg.inner_text('.foc'), pg.inner_text('.foc'))
+    check('…and sideways', 'FIND IT' in pg.inner_text('.foc'), pg.inner_text('.foc'))
     drag(0, -6, 12, 4)   # a quick flick up goes further than a slow drag of the same length
     check('a fast flick covers more ground', any(w in pg.inner_text('.foc') for w in ['TODAY', 'JOT', 'FREE', 'Nothing']), pg.inner_text('.foc'))
     pg.click('#kHome'); pg.wait_for_timeout(100); drag(0, 4, 6); drag(0, 0, 0)
