@@ -281,8 +281,10 @@ const APPS = [['TODAY', 'clock', 'today'], ['JOT', 'plus', 'jot'], ['ROUTINES', 
    free time as 10-minute blocks, then what's next with the moment to START, then the next free stretch…
    It stops at the end of today, so the day has an ending. */
 // a long bar = 1 hour, a small square = 10 minutes
-const blockRow = ms => { const m = Math.ceil(ms / MIN / 10) * 10, h = Math.floor(m / 60), sm = (m % 60) / 10, hs = Math.min(h, 8);
-  return `<div class="blocks">${'<i class="hr"></i>'.repeat(hs)}${h > 8 ? `<b>+${h - 8}H</b>` : ''}${'<i></i>'.repeat(sm)}</div>`; };
+// kind: '' free (yellow), 'go' getting ready / travel (striped), 'do' the activity itself (black)
+const blockBits = (ms, kind = '') => { if (ms < MIN) return ''; const m = Math.ceil(ms / MIN / 10) * 10, h = Math.floor(m / 60), sm = (m % 60) / 10, hs = Math.min(h, 8);
+  return `<i class="hr ${kind}"></i>`.repeat(hs) + (h > 8 ? `<b>+${h - 8}H</b>` : '') + `<i class="${kind}"></i>`.repeat(sm); };
+const blockRow = (ms, kind = '') => `<div class="blocks">${blockBits(ms, kind)}</div>`;
 function dayFeed(t0 = now()) {
   const end = at('23:59', t0), rows = [], busy = busyNow(t0);
   let cur = t0;
@@ -304,11 +306,11 @@ function feedHTML() {
   const rows = dayFeed(), set = S.settings;
   const verb = x => x.kind === 'routine' ? 'START' : x.after || (!x.prep && x.travel) ? 'HEAD OUT' : x.prep ? 'GET READY' : 'START';
   return rows.map(rw => {
-    if (rw.type === 'busy') return `<button class="feed now busy" data-f data-act="open" data-arg="today"><span class="ft">NOW</span><span class="fb"><span class="fl">${esc(rw.label)}</span><span class="fh">${esc(rw.name)}</span><span class="fs">until ${clock(rw.to)} · ${dur(rw.to - now())} left</span></span></button>`;
+    if (rw.type === 'busy') return `<button class="feed now busy" data-f data-act="open" data-arg="today"><span class="ft">NOW</span><span class="fb"><span class="fl">${esc(rw.label)}</span><span class="fh">${esc(rw.name)}</span><span class="fs">until ${clock(rw.to)} · ${dur(rw.to - now())} left</span>${blockRow(rw.to - now(), 'do')}</span></button>`;
     if (rw.type === 'free') return `<button class="feed free${rw.now ? ' now' : ''}" data-f data-act="open" data-arg="today"><span class="ft">${rw.now ? 'NOW' : clockShort(rw.from)}</span><span class="fb"><span class="fl">${rw.now ? 'YOU’RE FREE FOR' : 'FREE'}</span><span class="fh">${dur(rw.to - Math.max(rw.from, now()))}</span>${blockRow(rw.to - Math.max(rw.from, now()))}</span></button>`;
     if (rw.type === 'item') { const x = rw.x;
       const sub = x.kind === 'routine' ? (routineMins(S.routines.find(r => r.id === x.id) || { steps: [] }) || '') + ' min' : (x.leaveBy && x.leaveBy > rw.start + MIN ? 'leave ' + clockShort(x.leaveBy) + ' · ' : '') + (x.after ? 'after ' + esc(lower(x.after)) + ' · ' + clockShort(rw.at) + '–' + clockShort(rw.end) : set.showRealTime || !set.startNotAt ? esc(lower(x.name)) + ' ' + clockShort(rw.at) + '–' + clockShort(rw.end) : 'until ' + clockShort(rw.end));
-      return `<button class="feed item${rw.now ? ' now' : ''}" data-f data-act="open" data-arg="today"><span class="ft">${rw.now ? 'NOW' : clockShort(rw.start)}</span><span class="fb"><span class="fl">${verb(x)}</span><span class="fh">${esc(x.name)}${x.kind === 'routine' ? ' routine' : ''}</span><span class="fs">${sub}</span></span></button>`; }
+      return `<button class="feed item${rw.now ? ' now' : ''}" data-f data-act="open" data-arg="today"><span class="ft">${rw.now ? 'NOW' : clockShort(rw.start)}</span><span class="fb"><span class="fl">${verb(x)}</span><span class="fh">${esc(x.name)}${x.kind === 'routine' ? ' routine' : ''}</span><span class="fs">${sub}</span><div class="blocks">${blockBits(Math.max(0, rw.at - Math.max(rw.start, now())), 'go')}${blockBits(rw.end - Math.max(rw.at, now()), 'do')}</div></span></button>`; }
     return `<button class="feed end" data-f data-act="open" data-arg="today"><span class="ft">${clockShort(rw.from)}</span><span class="fb"><span class="fl">THAT’S IT FOR TODAY</span><span class="fs">free from here on</span></span></button>`;
   }).join('');
 }
@@ -320,6 +322,7 @@ SCREENS.home = () => {
     <button class="dumpbar" data-f data-act="open" data-arg="dump">${icon('plus', '')}<b>JOT IT DOWN</b><span>dump anything, I’ll sort it</span></button>
     ${due ? `<div class="feed remind"><span class="ft">!</span><span class="fb"><span class="fl">REMINDER</span><span class="fh">${esc(due.text)}</span><span class="links">${btn2('DONE', 'doneJot', due.id)}${btn2('LATER', 'snoozeJot', due.id)}</span></span></div>` : ''}
     <div class="feedwrap"><span class="fday">${DAYNAMES[new Date().getDay()].toUpperCase()}</span>${feedHTML()}</div>
+    <div class="legend"><span><i></i>free</span><span><i class="go"></i>getting there</span><span><i class="do"></i>doing it</span></div>
     <div class="quiet">${btn2('MENU', 'open', 'menu')}</div>` };
   }
   const due = dueJots()[0], nx = nextStart();

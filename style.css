@@ -146,3 +146,10 @@ body.calm .tile{box-shadow:inset 0 0 0 2px #000}
 .feed.end::before{bottom:50%}
 .feed.remind::before{display:none}
 .feed .blocks i.hr{width:40px}
+/* activity blocks: black = doing it, striped = getting ready / travelling */
+.blocks i.do{background:#000}
+.blocks i.go{background:repeating-linear-gradient(45deg,#000 0 2px,#fff 2px 4px)}
+.legend{display:flex;justify-content:center;gap:14px;font:8px var(--px);color:#666}
+.legend span{display:flex;align-items:center;gap:5px}
+.legend i{width:9px;height:9px;background:var(--accent);box-shadow:inset 0 0 0 2px #000}
+.legend i.do{background:#000}.legend i.go{background:repeating-linear-gradient(45deg,#000 0 2px,#fff 2px 4px)}
