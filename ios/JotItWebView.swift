@@ -35,6 +35,9 @@ struct JotItWebView: UIViewRepresentable {
         #endif
         JotItReminders.shared.webView = web
         context.coordinator.webView = web
+        context.coordinator.shake = NotificationCenter.default.addObserver(forName: .jotitShake, object: nil, queue: .main) { [weak web] _ in
+            web?.evaluateJavaScript("window.jotitShake && window.jotitShake()", completionHandler: nil)
+        }
         web.load(URLRequest(url: hostedURL, cachePolicy: .reloadRevalidatingCacheData))
         return web
     }
@@ -44,6 +47,7 @@ struct JotItWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
         let trusted: URL
         weak var webView: WKWebView?
+        var shake: NSObjectProtocol?
         private let selection = UISelectionFeedbackGenerator()
         private let impact = UIImpactFeedbackGenerator(style: .light)
         private let notify = UINotificationFeedbackGenerator()

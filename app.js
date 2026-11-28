@@ -12,7 +12,7 @@ const DEFAULTS = {
   dismissed: [], restUntil: 0, run: null, focus: null, notifyAsked: false,
   settings: { startNotAt: true, showFree: true, suggestGaps: true, waitingCheck: true, showRealTime: false,
     buffer: 10, headsUp: 10, nudgeEvery: 3, quiet: true, quietStart: '23:30', quietEnd: '07:00',
-    ink: '#b4b4b4', accent: '#ffd23f', haptics: true, brain: 'auto', travelMode: 'drive' }
+    ink: '#b4b4b4', accent: '#ffd23f', haptics: true, brain: 'auto', shake: true, travelMode: 'drive' }
 };
 const load = () => {
   try {
@@ -506,7 +506,7 @@ SCREENS.dump = v => {
   }
   return { title: '< BRAIN DUMP', html: `
     ${win('EMPTY YOUR HEAD', `<textarea class="in dumpin" id="dumpText" data-f placeholder="dentist thurs 3ish, buy her gift before sat, start gym mon wed fri mornings, call mom…" aria-label="Brain dump">${esc(v.draft || '')}</textarea>
-      <span class="s">Type or use the mic on the keyboard. Messy is fine, I’ll sort it.</span>
+      <span class="s">Type or use the mic on the keyboard. Messy is fine, I’ll sort it.${MH?.jotitBrain && S.settings.shake ? ' Shake again to sort.' : ''}</span>
       <div class="btns wide">${btn(v.busy ? 'SORTING…' : 'SORT IT', 'dumpSort', '', 'go')}</div>`)}` };
 };
 ACT.dumpSort = async () => {
@@ -538,12 +538,27 @@ ACT.dumpSnap = () => {
   }
   haptic('success'); toast('SNAPPED ' + cards.length + ' INTO YOUR WEEK'); save(); back();
 };
+/* Shake the phone anywhere in the app: opens a fresh brain dump. Shake again with words in it: sorts it. */
+window.jotitShake = () => {
+  if (!S.settings.shake) return;
+  const v = top();
+  if (v.s === 'dump' && !v.cards && !v.busy) {
+    const t = document.getElementById('dumpText');
+    if (t && t.value.trim()) { haptic('confirm'); ACT.dumpSort(); return; }
+    t?.focus(); return;
+  }
+  if (v.s === 'dump') return;                                    // reviewing cards: leave them be
+  document.activeElement?.blur?.();
+  haptic('success'); go('dump');
+  requestAnimationFrame(() => document.getElementById('dumpText')?.focus());
+};
 /* settings: which brain sorts the dump */
 function brainSettings() {
   const st = S.brainStatus || {}, pick = S.settings.brain || 'auto';
   if (!MH?.jotitBrain) return '<span class="t">Open Jot-It! on your iPhone to use AI sorting. Here it sorts with simple rules.</span>';
   return `<span class="t">On-device: ${st.device === 'available' ? 'ready' : st.device === 'off' ? 'turn on Apple Intelligence in Settings' : st.device === 'unsupported' ? 'needs iPhone 15 Pro or newer + iOS 26' : st.device === 'loading' ? 'getting ready…' : 'checking…'}</span>
     <span class="t">Claude: ${st.claude ? 'connected (key in your Keychain)' : 'not connected'}</span>
+    <div class="row" style="align-items:center"><span class="t" style="flex:1">Shake the phone to brain dump</span><button class="tog${S.settings.shake ? ' on' : ''}" data-f data-act="tog" data-arg="shake" aria-pressed="${!!S.settings.shake}">${S.settings.shake ? 'ON' : 'OFF'}</button></div>
     <span class="lab">SORT WITH</span><div class="chips">${[['auto', 'AUTO'], ['device', 'ON-DEVICE'], ['claude', 'CLAUDE']].map(([k, l]) => `<button class="chip${pick === k ? ' on' : ''}" data-f data-act="brainPick" data-arg="${k}">${l}</button>`).join('')}</div>
     <span class="s">Auto uses your iPhone for quick dumps and Claude for long or messy ones, or when the iPhone can’t.</span>
     <div class="btns">${st.claude ? btn('DISCONNECT CLAUDE', 'brainDisconnect') : btn('CONNECT CLAUDE', 'brainConnect', '', 'y')}</div>`;

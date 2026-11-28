@@ -16,6 +16,7 @@ targets:
       - path: JotItCanvas.swift
       - path: JotItPlaces.swift
       - path: JotItBrain.swift
+      - path: JotItShake.swift
       - path: JotItShared.swift
       - path: Assets.xcassets
     dependencies:

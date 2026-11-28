@@ -74,6 +74,16 @@ with sync_playwright() as p:
     pg.click('[data-act="open"][data-arg="settings"]'); pg.wait_for_timeout(300)
     t = pg.inner_text('#view')
     check('Settings › Brain dump shows both brains and AUTO', 'BRAIN DUMP' in t and 'Claude: connected' in t and 'iPhone 15 Pro' in t and 'AUTO' in t, t[:300])
+    # shake: opens a dump from anywhere; shake again with words in it sorts it
+    pg.click('#kHome'); pg.wait_for_timeout(100); pg.click('[data-act="open"][data-arg="plans"]'); pg.wait_for_timeout(100)
+    pg.evaluate("jotitShake()"); pg.wait_for_timeout(200)
+    check('shaking the phone opens a brain dump from anywhere', pg.evaluate("jotitDebug.top().s") == 'dump' and pg.evaluate("document.activeElement.id") == 'dumpText')
+    pg.fill('#dumpText', 'call mom'); pg.evaluate("jotitShake()"); pg.wait_for_timeout(400)
+    check('shaking again sorts it', pg.locator('.dcard').count() == 5)
+    pg.evaluate("jotitShake()"); pg.wait_for_timeout(200)
+    check('shaking while reviewing cards leaves them alone', pg.locator('.dcard').count() == 5)
+    pg.click('#kHome'); pg.wait_for_timeout(100); pg.evaluate("jotitDebug.S.settings.shake=false"); pg.evaluate("jotitShake()"); pg.wait_for_timeout(150)
+    check('…and it can be turned off', pg.evaluate("jotitDebug.top().s") == 'home')
     # no AI at all: the offline sorter still makes sense of it
     pg2 = page(ctx, False); pg = pg2
     pg.click('[data-act="open"][data-arg="dump"]')

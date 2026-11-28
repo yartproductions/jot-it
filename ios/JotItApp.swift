@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UserNotifications
 
 @main
@@ -19,6 +20,8 @@ struct JotItApp: App {
                 .background(Color(red: 0.118, green: 0.118, blue: 0.125))
                 .preferredColorScheme(.dark)
                 .statusBarHidden(true)
+                // Shake opens a brain dump, so turn off iOS's "Undo Typing" pop-up on shake.
+                .onAppear { UIApplication.shared.applicationSupportsShakeToEdit = false }
         }
     }
 }
