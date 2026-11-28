@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import UIKit
+import CoreLocation
 
 /// Loads the hosted Jot-It! page and connects it to the iPhone:
 /// - `jotitNotify` (replies): permission, schedule, done, drain, test — native reminders
@@ -15,6 +16,7 @@ struct JotItWebView: UIViewRepresentable {
         let controller = WKUserContentController()
         controller.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "jotitNotify")
         controller.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "jotitCanvas")
+        controller.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "jotitPlaces")
         controller.add(context.coordinator, name: "jotitHaptics")
         let config = WKWebViewConfiguration()
         config.userContentController = controller
@@ -69,6 +71,7 @@ struct JotItWebView: UIViewRepresentable {
                 replyHandler(nil, "not allowed"); return
             }
             if message.name == "jotitCanvas" { canvas(op, body, replyHandler); return }
+            if message.name == "jotitPlaces" { places(op, body, replyHandler); return }
             let r = JotItReminders.shared
             switch op {
             case "permission": r.requestPermission { ok in replyHandler(["granted": ok], nil) }
@@ -93,6 +96,23 @@ struct JotItWebView: UIViewRepresentable {
             case "open":
                 if let s = body["url"] as? String, let u = URL(string: s), u.scheme == "https" { UIApplication.shared.open(u) }
                 reply(["ok": true], nil)
+            default: reply(nil, "unknown op")
+            }
+        }
+
+        // places + live travel time (Apple Maps)
+        private func places(_ op: String, _ body: [String: Any], _ reply: @escaping (Any?, String?) -> Void) {
+            let p = JotItPlaces.shared
+            func coord(_ v: Any?) -> CLLocationCoordinate2D? {
+                guard let d = v as? [String: Any], let la = (d["lat"] as? NSNumber)?.doubleValue, let lo = (d["lng"] as? NSNumber)?.doubleValue else { return nil }
+                return CLLocationCoordinate2D(latitude: la, longitude: lo)
+            }
+            switch op {
+            case "search": p.search(body["q"] as? String ?? "") { reply(["results": $0], nil) }
+            case "here": p.here { place in reply(["place": place.map { $0 as Any } ?? NSNull()], nil) }
+            case "eta":
+                guard let to = coord(body["to"]) else { reply(["mins": NSNull()], nil); return }
+                p.eta(to: to, from: coord(body["from"]), mode: body["mode"] as? String ?? "drive") { m in reply(["mins": m.map { $0 as Any } ?? NSNull()], nil) }
             default: reply(nil, "unknown op")
             }
         }

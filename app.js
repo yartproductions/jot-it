@@ -7,12 +7,12 @@
 /* ---------------- storage ---------------- */
 const KEY = 'jotit.v1';
 const DEFAULTS = {
-  jots: [], items: [], events: [], routines: [], runs: [], week: [], planLib: [], doneKeys: {}, seeded: '', canvas: { connected: false, items: [], fetched: 0, done: [] },
+  jots: [], items: [], events: [], routines: [], runs: [], week: [], planLib: [], doneKeys: {}, seeded: '', canvas: { connected: false, items: [], fetched: 0, done: [] }, places: [], eta: {},
   leave: { list: ['Keys', 'Wallet', 'Charger', 'ID card', 'Headphones'], day: '', checked: [] },
   dismissed: [], restUntil: 0, run: null, focus: null, notifyAsked: false,
   settings: { startNotAt: true, showFree: true, suggestGaps: true, waitingCheck: true, showRealTime: false,
     buffer: 10, headsUp: 10, nudgeEvery: 3, quiet: true, quietStart: '23:30', quietEnd: '07:00',
-    ink: '#b4b4b4', accent: '#ffd23f', haptics: true }
+    ink: '#b4b4b4', accent: '#ffd23f', haptics: true, travelMode: 'drive' }
 };
 const load = () => {
   try {
@@ -53,6 +53,7 @@ const inQuiet = t => {
 const MH = window.webkit?.messageHandlers;
 const NATIVE = !!MH?.jotitNotify;
 const canvasCall = (op, body = {}) => { try { return Promise.resolve(MH.jotitCanvas.postMessage({ op, ...body })); } catch (e) { return Promise.resolve(null); } };
+const placesCall = (op, body = {}) => { try { return Promise.resolve(MH.jotitPlaces.postMessage({ op, ...body })); } catch (e) { return Promise.resolve(null); } };
 const native = (op, body = {}) => { try { return Promise.resolve(MH.jotitNotify.postMessage({ op, ...body })); } catch (e) { return Promise.resolve(null); } };
 function haptic(kind = 'selection') {
   if (!S.settings.haptics) return;
@@ -86,21 +87,54 @@ const routineToday = (r, day = now()) => (r.days || [0, 1, 2, 3, 4, 5, 6]).inclu
 const routineMins = r => r.steps.reduce((a, s) => a + (+s.mins || 0), 0);
 const ranToday = r => S.runs.some(x => x.rid === r.id && x.day === dayKey() && x.finished);
 
+/* ---------------- live travel time (Apple Maps, in the iPhone app) ---------------- */
+const placeOf = id => S.places.find(p => p.id === id) || null;
+const etaKey = (from, to) => (from || 'here') + '>' + to + ':' + (S.settings.travelMode || 'drive');
+function liveMins(from, to) {
+  if (!to || !placeOf(to)) return null;
+  const e = S.eta[etaKey(from, to)]; if (!e || e.mins == null) return null;
+  if (now() - e.t > (from ? 6 * 36e5 : 20 * MIN)) return null;
+  return Math.ceil(e.mins) + (S.settings.travelMode === 'drive' ? 3 : 0);   // a few minutes to park / get in
+}
+let etaRunning = false, etaLast = 0;
+async function updateEtas(force) {
+  if (!MH?.jotitPlaces || etaRunning || (!force && now() - etaLast < 4 * MIN)) return;
+  etaRunning = true; etaLast = now(); let changed = false;
+  try {
+    const want = starts().filter(x => x.place && placeOf(x.place) && x.startBy < now() + 8 * 36e5).slice(0, 4);
+    for (const x of want) {
+      const key = etaKey(x.fromPlace, x.place), old = S.eta[key];
+      if (!force && old && now() - old.t < (x.fromPlace ? 6 * 36e5 : 10 * MIN)) continue;
+      const to = placeOf(x.place), from = x.fromPlace ? placeOf(x.fromPlace) : null;
+      const r = await placesCall('eta', { to: { lat: to.lat, lng: to.lng }, from: from ? { lat: from.lat, lng: from.lng } : null, mode: S.settings.travelMode || 'drive' });
+      if (r && r.mins != null) { S.eta[key] = { mins: r.mins, t: now() }; changed = true; }
+    }
+  } finally { etaRunning = false; }
+  if (changed) { save(); if (['today', 'home'].includes(top().s)) render(); }
+}
+
 /* ---------------- your day: fixed week + plug-in plans + one-offs ---------------- */
 // Everything with a time on a given day, as dated items. Plug-in plans can hang off the end of something
 // ("after work"): you leave when that ends, so there's no separate getting-ready time.
 function dayItems(day) {
   const dow = new Date(day).getDay(), dk = dayKey(day), out = [];
-  for (const w of S.week) if ((w.days || []).includes(dow))
-    out.push({ kind: 'week', id: w.id, key: 'wk:' + w.id + ':' + dk, name: w.name, type: w.type, at: at(w.start, day), end: at(w.end, day), prep: +w.prep || 0, travel: +w.travel || 0 });
+  const tr = (from, to, fallback) => { const m = liveMins(from, to); return m == null ? [+fallback || 0, false] : [m, true]; };
+  for (const w of S.week) if ((w.days || []).includes(dow)) {
+    const [travel, live] = tr('', w.place, w.travel);
+    out.push({ kind: 'week', id: w.id, key: 'wk:' + w.id + ':' + dk, name: w.name, type: w.type, at: at(w.start, day), end: at(w.end, day), prep: +w.prep || 0, travel, live, place: w.place || '' });
+  }
   for (const p of S.planLib) {
     if (!((p.on && (p.days || []).includes(dow)) || (p.plugged || []).includes(dk))) continue;
     let t = at(p.time || '12:00', day), after = null;
-    if (p.after) { after = out.find(x => x.kind === 'week' && x.id === p.after); if (!after) continue; t = after.end + (+p.travel || 0) * MIN; }
-    out.push({ kind: 'plan', id: p.id, key: 'pl:' + p.id + ':' + dk, name: p.name, at: t, end: t + (+p.mins || 30) * MIN, prep: after ? 0 : +p.prep || 0, travel: +p.travel || 0, after: after ? after.name : '' });
+    if (p.after) { after = out.find(x => x.kind === 'week' && x.id === p.after); if (!after) continue; }
+    const fromPlace = after?.place || '', [travel, live] = tr(fromPlace, p.place, p.travel);
+    if (after) t = after.end + travel * MIN;
+    out.push({ kind: 'plan', id: p.id, key: 'pl:' + p.id + ':' + dk, name: p.name, at: t, end: t + (+p.mins || 30) * MIN, prep: after ? 0 : +p.prep || 0, travel, live, place: p.place || '', fromPlace, after: after ? after.name : '' });
   }
-  for (const e of S.events) if (!e.readied && dayKey(e.at) === dk)
-    out.push({ kind: 'event', id: e.id, key: 'ev:' + e.id + ':' + dk, name: e.name, at: e.at, end: e.at + (+e.mins || 60) * MIN, prep: +e.prep || 0, travel: +e.travel || 0 });
+  for (const e of S.events) if (!e.readied && dayKey(e.at) === dk) {
+    const [travel, live] = tr('', e.place, e.travel);
+    out.push({ kind: 'event', id: e.id, key: 'ev:' + e.id + ':' + dk, name: e.name, at: e.at, end: e.at + (+e.mins || 60) * MIN, prep: +e.prep || 0, travel, live, place: e.place || '' });
+  }
   return out.filter(x => !S.doneKeys[x.key]).sort((a, b) => a.at - b.at);
 }
 const lower = n => String(n || '').toLowerCase();
@@ -261,8 +295,8 @@ SCREENS.today = (v) => {
   } else if (nx && !busy) {
     const free = nx.startBy - now();
     const blocks = Math.ceil(free / (10 * MIN)), shown = Math.min(12, blocks);
-    out += win('YOU’RE FREE FOR', `<span class="big">${dur(free)}</span><span class="t">then ${esc(nx.label)} at <span class="hl">${clock(nx.startBy)}</span>${set.showRealTime || !set.startNotAt ? ' <span class="dim">(' + esc(nx.name) + ' ' + clock(nx.at) + ')</span>' : ''}</span>
-      ${set.showFree ? `<div class="blocks" role="img" aria-label="${blocks} blocks of 10 minutes free">${Array.from({ length: shown }, (_, k) => `<i class="${k === shown - 1 && free % (10 * MIN) && free % (10 * MIN) < 5 * MIN ? 'half' : ''}"></i>`).join('')}${blocks > 12 ? `<b>+${blocks - 12}</b>` : ''}</div><span class="lab">EACH BLOCK = 10 MIN OF DOING</span>` : ''}`);
+    out += win('YOU’RE FREE FOR' + (nx.live ? '' : ''), `<span class="big">${dur(free)}</span><span class="t">then ${esc(nx.label)} at <span class="hl">${clock(nx.startBy)}</span>${set.showRealTime || !set.startNotAt ? ' <span class="dim">(' + esc(nx.name) + ' ' + clock(nx.at) + ')</span>' : ''}</span>
+      ${set.showFree ? `<div class="blocks" role="img" aria-label="${blocks} blocks of 10 minutes free">${Array.from({ length: shown }, (_, k) => `<i class="${k === shown - 1 && free % (10 * MIN) && free % (10 * MIN) < 5 * MIN ? 'half' : ''}"></i>`).join('')}${blocks > 12 ? `<b>+${blocks - 12}</b>` : ''}</div><span class="lab">EACH BLOCK = 10 MIN OF DOING</span>` : ''}${nx.live ? `<span class="s">Travel ~${nx.travel} min right now (Apple Maps)</span>` : ''}`);
     if (nx.kind !== 'routine' && !nx.after) {
       const total = nx.at - now(), seg = (a, b, c, l) => b > a ? `<div class="${c}" style="flex:${Math.max(1, b - a)}">${l}</div>` : '';
       const part = new Date(nx.at).getHours() < 12 ? 'MORNING' : new Date(nx.at).getHours() < 17 ? 'AFTERNOON' : 'EVENING';
@@ -415,6 +449,7 @@ SCREENS.plans = () => {
     ${win('ONE-TIME', once.length ? `<div class="list">${once.map(e => `<button class="li" data-f data-act="editPlan" data-arg="${e.id}"><span>${esc(e.name)}<span class="sub">${dayName(e.at)}</span></span><span class="r">${clock(e.at)}</span></button>`).join('')}</div>` : '<div class="empty">Nothing one-off coming up.</div>')}
     <div class="btns wide">${btn('ADD ONE-TIME PLAN', 'newPlan', '', 'go')}</div>` };
 };
+const placeChips = v => S.places.length ? `<span class="lab">WHERE</span><div class="chips"><button class="chip${!v.place ? ' on' : ''}" data-f data-act="formOpt" data-arg="place:">NOT SET</button>${S.places.map(p => `<button class="chip${v.place === p.id ? ' on' : ''}" data-f data-act="formOpt" data-arg="place:${p.id}">${esc(p.name.toUpperCase())}</button>`).join('')}</div><span class="s">With a place, travel time comes live from Apple Maps.</span>` : '';
 const chipRow = (k, vals, v, unit = ' MIN') => `<div class="chips">${vals.map(m => `<button class="chip${+v[k] === m ? ' on' : ''}" data-f data-act="formOpt" data-arg="${k}:${m}">${m ? m + unit : 'NONE'}</button>`).join('')}</div>`;
 const dayChips = v => `<div class="chips">${DAYS.map((l, i) => `<button class="chip${v.days.includes(i) ? ' on' : ''}" data-f data-act="formDay" data-arg="${i}" aria-label="${DAYNAMES[i]}">${l}</button>`).join('')}</div>`;
 // keep typed values when a chip re-renders the form
@@ -430,12 +465,13 @@ SCREENS.weekEdit = v => ({ title: '< MY WEEK', html: `
     <span class="lab">DAYS</span>${dayChips(v)}
     <div class="row"><label class="field" style="flex:1"><span class="lab">STARTS</span><input class="in" data-k="start" data-f type="time" value="${v.start}"></label><label class="field" style="flex:1"><span class="lab">ENDS</span><input class="in" data-k="end" data-f type="time" value="${v.end}"></label></div>
     <span class="lab">GETTING READY TAKES</span>${chipRow('prep', [0, 10, 20, 30, 45], v)}
-    <span class="lab">TRAVEL</span>${chipRow('travel', [0, 10, 15, 20, 30, 45], v)}
+    ${placeChips(v)}
+    <span class="lab">${v.place ? 'TRAVEL IF MAPS CAN\u2019T TELL' : 'TRAVEL'}</span>${chipRow('travel', [0, 10, 15, 20, 30, 45], v)}
     <div class="btns wide">${v.wid ? btn('DELETE', 'delWeek', v.wid) : ''}${btn('SAVE', 'saveWeek', '', 'go')}</div>`)}` });
 ACT.saveWeek = () => {
   readForm(); const v = top();
   if (!v.name.trim() || !v.days.length || !v.start || !v.end) { toast('NAME, DAYS + TIMES, PLEASE'); return; }
-  const data = { name: v.name.trim(), type: v.type, days: v.days, start: v.start, end: v.end, prep: +v.prep || 0, travel: +v.travel || 0 };
+  const data = { name: v.name.trim(), type: v.type, days: v.days, start: v.start, end: v.end, prep: +v.prep || 0, travel: +v.travel || 0, place: v.place || '' };
   const w = S.week.find(x => x.id === v.wid); if (w) Object.assign(w, data); else S.week.push({ id: uid(), ...data });
   haptic('success'); toast('SAVED'); save(); back();
 };
@@ -449,6 +485,7 @@ SCREENS.plugEdit = v => {
   ${win(v.pid ? 'EDIT PLUG-IN' : 'NEW PLUG-IN', `<label class="field"><span class="lab">WHAT</span><input class="in" data-k="name" data-f value="${esc(v.name)}" placeholder="Pick up my girl"></label>
     <span class="lab">WHEN</span><div class="chips"><button class="chip${!v.after ? ' on' : ''}" data-f data-act="formOpt" data-arg="after:">AT A TIME</button>${opts.map(([id, l]) => `<button class="chip${v.after === id ? ' on' : ''}" data-f data-act="formOpt" data-arg="after:${id}">${esc(l)}</button>`).join('')}</div>
     ${v.after ? '<span class="s">You leave right when that ends.</span>' : `<label class="field"><span class="lab">TIME</span><input class="in" data-k="time" data-f type="time" value="${v.time || '12:00'}"></label><span class="lab">GETTING READY TAKES</span>${chipRow('prep', [0, 10, 20, 30], v)}`}
+    ${placeChips(v)}
     <span class="lab">TRAVEL</span>${chipRow('travel', [0, 10, 15, 20, 30, 45], v)}
     <span class="lab">REPEAT ON</span>${dayChips(v)}
     <div class="btns wide">${v.pid ? btn('DELETE', 'delPlug', v.pid) : ''}${v.pid ? btn('PLUG INTO TODAY', 'plugToday', v.pid, 'y') : ''}${btn('SAVE', 'savePlug', '', 'go')}</div>`)}` };
@@ -456,7 +493,7 @@ SCREENS.plugEdit = v => {
 ACT.savePlug = () => {
   readForm(); const v = top();
   if (!v.name.trim()) { toast('NAME IT, PLEASE'); return; }
-  const data = { name: v.name.trim(), after: v.after || '', time: v.time || '12:00', days: v.days, on: v.on !== false, travel: +v.travel || 0, prep: +v.prep || 0, mins: +v.mins || 30 };
+  const data = { name: v.name.trim(), after: v.after || '', time: v.time || '12:00', days: v.days, on: v.on !== false, travel: +v.travel || 0, prep: +v.prep || 0, mins: +v.mins || 30, place: v.place || '' };
   const p = S.planLib.find(x => x.id === v.pid); if (p) Object.assign(p, data); else S.planLib.push({ id: uid(), plugged: [], ...data });
   haptic('success'); toast('SAVED'); save(); back();
 };
@@ -470,11 +507,12 @@ ACT.editPlan = id => go('planEdit', { id });
 const localInput = t => { const d = new Date(t - new Date(t).getTimezoneOffset() * MIN); return d.toISOString().slice(0, 16); };
 SCREENS.planEdit = (v) => {
   const e = S.events.find(x => x.id === v.id) || { name: '', at: Math.ceil((now() + 2 * 36e5) / (15 * MIN)) * 15 * MIN, prep: 20, travel: 15 };
-  v.prep ??= e.prep; v.travel ??= e.travel;
+  v.prep ??= e.prep; v.travel ??= e.travel; v.place ??= e.place || '';
   return { title: '< ONE-TIME PLAN', html: `
     ${win(v.id ? 'EDIT PLAN' : 'NEW PLAN', `<label class="field"><span class="lab">WHAT</span><input class="in" id="plName" data-k="name" data-f value="${esc(v.name ?? e.name)}" placeholder="Dentist"></label>
       <label class="field"><span class="lab">WHEN IT STARTS</span><input class="in" id="plAt" data-k="atText" data-f type="datetime-local" value="${v.atText ?? localInput(e.at)}"></label>
       <span class="lab">GETTING READY TAKES</span>${chipRow('prep', [0, 10, 20, 30, 45], v)}
+      ${placeChips(v)}
       <span class="lab">TRAVEL</span>${chipRow('travel', [0, 10, 15, 30, 45], v)}
       <div class="btns wide">${v.id ? btn('DELETE', 'delPlan', v.id) : ''}${btn('SAVE', 'savePlan', '', 'go')}</div>`)}
     <div class="note">I’ll tell you when to start. You won’t need to watch the clock.</div>` };
@@ -483,7 +521,7 @@ ACT.savePlan = () => {
   readForm(); const v = top(), name = (v.name || '').trim(), t = new Date(v.atText || document.getElementById('plAt').value).getTime();
   if (!name || !t) { toast('NAME + TIME, PLEASE'); return; }
   const e = S.events.find(x => x.id === v.id);
-  const data = { name, at: t, prep: +v.prep || 0, travel: +v.travel || 0, readied: false };
+  const data = { name, at: t, prep: +v.prep || 0, travel: +v.travel || 0, place: v.place || '', readied: false };
   if (e) Object.assign(e, data); else S.events.push({ id: uid(), ...data });
   const st = starts().find(x => x.name === name && Math.abs(x.at - t) < 1000);
   haptic('success'); toast(st ? 'START AT ' + clock(st.startBy) : 'SAVED'); save(); back();
@@ -627,6 +665,9 @@ SCREENS.settings = () => {
     ${win('CANVAS', !MH?.jotitCanvas ? '<span class="t">Connect Canvas from the iPhone app to see what\u2019s due.</span>'
       : S.canvas.connected ? `<span class="t">Connected. ${S.canvas.items.length} items${S.canvas.fetched ? ' · synced ' + ago(S.canvas.fetched) : ''}.</span><div class="btns">${btn('DISCONNECT', 'cvDisconnect')}${btn('SYNC NOW', 'cvSync', '', 'y')}</div>`
       : `<span class="t">See what\u2019s due, get reminded the day before, and get assignments suggested when they fit your free time.</span><span class="s">Your token stays in the iPhone Keychain.</span><div class="btns">${btn('CONNECT CANVAS', 'cvConnect', '', 'go')}</div>`)}
+    ${win('PLACES', `${S.places.length ? `<div class="list">${S.places.map(p => `<button class="li" data-f data-act="editPlace" data-arg="${p.id}"><span>${esc(p.name)}<span class="sub">${esc(p.addr || '')}</span></span><span class="r">${icon('next')}</span></button>`).join('')}</div>` : `<span class="t">${MH?.jotitPlaces ? 'Save work, school and the places you go, and travel time comes live from Apple Maps.' : 'Places and live travel time work in the iPhone app.'}</span>`}
+      <span class="lab">I GET AROUND BY</span><div class="chips">${[['drive', 'DRIVING'], ['transit', 'TRANSIT'], ['walk', 'WALKING']].map(([k, l]) => `<button class="chip${(s.travelMode || 'drive') === k ? ' on' : ''}" data-f data-act="travelMode" data-arg="${k}">${l}</button>`).join('')}</div>
+      ${MH?.jotitPlaces ? `<div class="btns">${btn('ADD A PLACE', 'editPlace', '', 'y')}</div>` : ''}`)}
     ${win('BEFORE YOU LEAVE LIST', `<textarea class="in" id="leaveList" data-f aria-label="Before you leave list, one per line">${esc(S.leave.list.join('\n'))}</textarea><div class="btns">${btn('SAVE LIST', 'saveLeave')}</div>`)}
     ${win('LOOK', `<span class="lab">SCREEN</span><div class="chips">${['#b4b4b4', '#9fb0d8', '#c7b0dc', '#b7cfa6'].map(c => `<button class="chip${s.ink === c ? ' on' : ''}" data-f data-act="ink" data-arg="${c}" style="box-shadow:inset 0 0 0 2px #000,inset 0 0 0 8px ${c}" aria-label="Screen tint ${c}">${s.ink === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>
       <span class="lab">HIGHLIGHT</span><div class="chips">${['#ffd23f', '#7fe0c4', '#ff9f80', '#9fc4ff'].map(c => `<button class="chip${s.accent === c ? ' on' : ''}" data-f data-act="accent" data-arg="${c}" style="background:${c};color:#000" aria-label="Highlight ${c}">${s.accent === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>`)}
@@ -639,6 +680,34 @@ ACT.ink = c => { S.settings.ink = c; applyLook(); save(); render(); };
 ACT.accent = c => { S.settings.accent = c; applyLook(); save(); render(); };
 ACT.saveLeave = () => { S.leave.list = document.getElementById('leaveList').value.split('\n').map(x => x.trim()).filter(Boolean).slice(0, 12); S.leave.checked = S.leave.checked.filter(x => S.leave.list.includes(x)); toast('SAVED'); save(); render(); };
 ACT.testNotify = () => { if (!NATIVE) { toast('REMINDERS NEED THE IPHONE APP'); return; } native('test'); toast('TEST IN 5 SECONDS'); };
+ACT.travelMode = m => { S.settings.travelMode = m; S.eta = {}; save(); render(); updateEtas(true); };
+/* a place: search Apple Maps or save where you are, and say what it's for */
+ACT.editPlace = id => { const p = placeOf(id) || { name: '', addr: '', lat: null, lng: null }; const usedFor = new Set([...S.week.filter(w => w.place === id).map(w => w.name), ...S.planLib.filter(x => x.place === id).map(x => x.name)]); go('placeEdit', { ...p, pid: id || '', q: '', results: [], usedFor: id ? [...usedFor] : [] }); };
+SCREENS.placeEdit = v => {
+  const names = [...new Set([...S.week.map(w => w.name), ...S.planLib.map(p => p.name)])];
+  return { title: '< PLACE', html: `
+  ${win(v.pid ? 'EDIT PLACE' : 'ADD A PLACE', `<label class="field"><span class="lab">CALL IT</span><input class="in" data-k="name" data-f value="${esc(v.name)}" placeholder="Work"></label>
+    <span class="lab">WHERE IS IT</span>${v.lat != null ? `<span class="t">${icon('check')} ${esc(v.addr || 'Location saved')}</span>` : '<span class="s">Search below, or save where you are now.</span>'}
+    <div class="row"><input class="in" data-k="q" data-f type="search" value="${esc(v.q)}" placeholder="Name or address" style="flex:1"><button class="btn" data-f data-act="placeSearch">FIND</button></div>
+    ${v.results.length ? `<div class="list">${v.results.map((r, i) => `<button class="li" data-f data-act="placePick" data-arg="${i}"><span>${esc(r.name)}<span class="sub">${esc(r.addr)}</span></span></button>`).join('')}</div>` : ''}
+    <div class="btns">${btn('I\u2019M HERE NOW', 'placeHere')}</div>
+    ${names.length ? `<span class="lab">USED FOR</span><div class="chips">${names.map(n => `<button class="chip${v.usedFor.includes(n) ? ' on' : ''}" data-f data-act="placeFor" data-arg="${esc(n)}">${esc(n.toUpperCase())}</button>`).join('')}</div>` : ''}
+    <div class="btns wide">${v.pid ? btn('DELETE', 'delPlace', v.pid) : ''}${btn('SAVE', 'savePlace', '', 'go')}</div>`)}` };
+};
+ACT.placeSearch = () => { readForm(); const v = top(); if (!v.q.trim()) return; toast('SEARCHING…'); placesCall('search', { q: v.q.trim() }).then(r => { v.results = r?.results || []; if (!v.results.length) toast('NOTHING FOUND'); render(); }); };
+ACT.placePick = i => { readForm(); const v = top(), r = v.results[+i]; if (!r) return; Object.assign(v, { lat: r.lat, lng: r.lng, addr: r.addr || r.name, results: [] }); if (!v.name) v.name = r.name; render(); };
+ACT.placeHere = () => { readForm(); const v = top(); toast('FINDING YOU…'); placesCall('here').then(r => { if (!r?.place) { toast('LOCATION IS OFF FOR JOT-IT!'); return; } Object.assign(v, { lat: r.place.lat, lng: r.place.lng, addr: r.place.addr || r.place.name }); render(); }); };
+ACT.placeFor = n => { readForm(); const v = top(); v.usedFor = v.usedFor.includes(n) ? v.usedFor.filter(x => x !== n) : [...v.usedFor, n]; render(); };
+ACT.savePlace = () => {
+  readForm(); const v = top();
+  if (!v.name.trim() || v.lat == null) { toast(v.lat == null ? 'FIND IT OR USE HERE' : 'NAME IT, PLEASE'); return; }
+  let p = placeOf(v.pid); const data = { name: v.name.trim(), addr: v.addr || '', lat: v.lat, lng: v.lng };
+  if (p) Object.assign(p, data); else { p = { id: uid(), ...data }; S.places.push(p); }
+  for (const w of S.week) { if (v.usedFor.includes(w.name)) w.place = p.id; else if (w.place === p.id) w.place = ''; }
+  for (const x of S.planLib) { if (v.usedFor.includes(x.name)) x.place = p.id; else if (x.place === p.id) x.place = ''; }
+  S.eta = {}; haptic('success'); toast('SAVED · ' + p.name.toUpperCase()); save(); back(); updateEtas(true);
+};
+ACT.delPlace = id => { S.places = S.places.filter(p => p.id !== id); for (const x of [...S.week, ...S.planLib, ...S.events]) if (x.place === id) x.place = ''; save(); back(); };
 ACT.cvConnect = () => canvasCall('connect').then(r => { if (r?.connected) { S.canvas.connected = true; toast('CANVAS CONNECTED'); syncCanvas(); } else if (r?.error) toast(r.error.toUpperCase().slice(0, 40)); save(); render(); });
 ACT.cvSync = () => { toast('SYNCING…'); syncCanvas(true); };
 ACT.cvDisconnect = () => canvasCall('disconnect').then(() => { S.canvas = { connected: false, items: [], fetched: 0, done: [] }; save(); render(); });
@@ -787,9 +856,10 @@ render(true);
 if (NATIVE) {
   native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); });
   if (!S.notifyAsked) { S.notifyAsked = true; native('permission'); }
+  updateEtas(true); setInterval(() => updateEtas(), 5 * MIN);
   canvasCall('status').then(r => { if (r?.connected) { S.canvas.connected = true; syncCanvas(); } });
   syncReminders();
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (S.canvas.connected && now() - S.canvas.fetched > 30 * MIN) syncCanvas(); render(); if (NATIVE) native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); }); syncReminders(); } });
-window.jotitDebug = { S, buildSchedule, starts, nextStart, routineTime, suggestionsFor, go, render, save };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { updateEtas(); if (S.canvas.connected && now() - S.canvas.fetched > 30 * MIN) syncCanvas(); render(); if (NATIVE) native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); }); syncReminders(); } });
+window.jotitDebug = { S, buildSchedule, starts, nextStart, routineTime, suggestionsFor, go, render, save, updateEtas };
 })();
