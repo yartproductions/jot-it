@@ -2,11 +2,11 @@
 :root{
   --ink:#b4b4b4; --accent:#ffd23f; --dev:#1e1e20;
   --ring:0 -3px 0 #000,0 3px 0 #000,-3px 0 0 #000,3px 0 0 #000;
-  --px:'Silkscreen',ui-monospace,monospace; --body:'VT323',ui-monospace,monospace;
+  --px:'Silkscreen',ui-monospace,monospace; --body:'Silkscreen',ui-monospace,monospace;
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--dev);overscroll-behavior:none}
-body{font-family:var(--body);color:#000;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%}
+body{font-family:var(--body);-webkit-font-smoothing:none;-moz-osx-font-smoothing:grayscale;font-smooth:never;text-rendering:optimizeSpeed;letter-spacing:.2px;color:#000;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%}
 button{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent}
 #device{max-width:430px;margin:0 auto;height:100dvh;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
 #screen{position:relative;flex:1;min-height:0;margin:12px 12px 0;display:flex;flex-direction:column;background-color:#fff;
@@ -30,15 +30,15 @@ body.typing #keys{display:none}
 .wh .r{margin-left:auto}
 .wb{padding:10px 12px;display:flex;flex-direction:column;gap:8px}
 .lab{font:10px var(--px)}
-.big{font-size:52px;line-height:.95}
-.h1{font-size:30px;line-height:1}
-.t{font-size:21px;line-height:1.08}
-.s{font-size:18px;line-height:1.1;color:#444}
+.big{font-size:34px;line-height:1}
+.h1{font-size:19px;line-height:1.15}
+.t{font-size:13px;line-height:1.45}
+.s{font-size:11px;line-height:1.4;color:#444}
 .row{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
 .hl{background:var(--accent);padding:0 5px}
 .dim{color:#666}
 .strike{text-decoration:line-through;color:#666}
-.note{text-align:center;font-size:19px;background:#fff;padding:5px 8px;box-shadow:var(--ring);flex:none}
+.note{text-align:center;font-size:11px;line-height:1.5;background:#fff;padding:5px 8px;box-shadow:var(--ring);flex:none}
 
 /* buttons */
 .btn{min-height:44px;padding:0 14px;border:0;background:#fff;box-shadow:var(--ring);font:11px var(--px);cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px}
@@ -52,16 +52,16 @@ body.typing #keys{display:none}
 /* home tiles */
 .tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 20px;padding:4px 3px}
 .tile{height:88px;border:0;background:#fff;box-shadow:var(--ring);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer}
-.tile i{font-style:normal;font-size:40px;line-height:1}.tile b{font:11px var(--px);font-weight:400}
+.tile svg{width:40px;height:40px}.tile b{font:11px var(--px);font-weight:400}
 .tile.y{background:var(--accent)}
 
 /* lists */
 .list{display:flex;flex-direction:column}
-.li{min-height:40px;border:0;background:none;padding:6px 8px;display:flex;align-items:center;gap:10px;text-align:left;font-size:22px;cursor:pointer;width:100%}
+.li{min-height:40px;border:0;background:none;padding:6px 8px;display:flex;align-items:center;gap:10px;text-align:left;font-size:13px;line-height:1.35;cursor:pointer;width:100%}
 .li+.li{border-top:1px dashed #999}
-.li .r{margin-left:auto;font-size:17px;color:#555;text-align:right}
-.li .sub{display:block;font-size:17px;color:#555}
-.empty{font-size:20px;color:#555;padding:6px 8px}
+.li .r{margin-left:auto;font-size:10px;color:#555;text-align:right}
+.li .sub{display:block;font-size:10px;color:#555;margin-top:2px}
+.empty{font-size:12px;line-height:1.45;color:#555;padding:6px 8px}
 
 /* chips + toggles */
 .chips{display:flex;flex-wrap:wrap;gap:8px}
@@ -71,8 +71,8 @@ body.typing #keys{display:none}
 .tog.on{background:#000;color:#fff}
 
 /* inputs */
-.in{width:100%;min-height:42px;border:0;box-shadow:inset 0 0 0 2px #000;padding:6px 10px;font:22px var(--body);background:#fff;border-radius:0;-webkit-user-select:text;user-select:text;outline:none;color:#000}
-textarea.in{min-height:92px;resize:none;background:repeating-linear-gradient(#fff 0 25px,#ddd 25px 26px)}
+.in{width:100%;min-height:42px;border:0;box-shadow:inset 0 0 0 2px #000;padding:8px 10px;font:15px/22px var(--body);background:#fff;border-radius:0;-webkit-user-select:text;user-select:text;outline:none;color:#000}
+textarea.in{min-height:92px;resize:none;background:repeating-linear-gradient(#fff 0 29px,#ddd 29px 30px) 0 8px}
 .field{display:flex;flex-direction:column;gap:4px}
 
 /* timeline bar */
@@ -88,7 +88,7 @@ textarea.in{min-height:92px;resize:none;background:repeating-linear-gradient(#ff
 /* pie timer */
 .pie{width:150px;height:150px;border-radius:50%;box-shadow:0 0 0 3px #000;display:flex;align-items:center;justify-content:center;align-self:center}
 .pie>div{width:98px;height:98px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px #000;display:flex;flex-direction:column;align-items:center;justify-content:center}
-.pie b{font-size:34px;font-weight:400;line-height:1}
+.pie b{font-size:24px;font-weight:400;line-height:1}
 
 /* focus ring from the trackpad */
 .foc{outline:3px solid #3a8ee6 !important;outline-offset:3px;position:relative;z-index:1}
@@ -98,3 +98,5 @@ textarea.in{min-height:92px;resize:none;background:repeating-linear-gradient(#ff
 
 #toast{position:absolute;left:50%;bottom:14px;transform:translate(-50%,20px);opacity:0;pointer-events:none;transition:.18s;background:#000;color:#fff;font:10px var(--px);padding:8px 12px;white-space:nowrap;max-width:92%;overflow:hidden;text-overflow:ellipsis}
 #toast.on{opacity:1;transform:translate(-50%,0)}
+
+.ico{width:1em;height:1em;vertical-align:-.12em}

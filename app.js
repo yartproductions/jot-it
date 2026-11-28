@@ -180,8 +180,22 @@ const btn = (label, act, arg = '', cls = '') => `<button class="btn ${cls}" data
 const SCREENS = {};
 const ACT = {};
 
+/* pixel icons: 8x8 art drawn as crisp squares in the text colour */
+const ART = {
+  clock: ['..####..', '.#....#.', '#..#...#', '#..#...#', '#..###.#', '#......#', '.#....#.', '..####..'],
+  plus: ['...##...', '...##...', '...##...', '########', '########', '...##...', '...##...', '...##...'],
+  list: ['##.#####', '........', '##.#####', '........', '##.#####', '........', '##.#####', '........'],
+  find: ['.####...', '#....#..', '#....#..', '#....#..', '.####...', '....##..', '.....##.', '......##'],
+  cal: ['.#....#.', '########', '#......#', '########', '#.#.#.##', '#......#', '#.#.#..#', '########'],
+  gear: ['...##...', '.#.##.#.', '..####..', '###..###', '###..###', '..####..', '.#.##.#.', '...##...'],
+  back: ['....#...', '...##...', '..###...', '.####...', '..###...', '...##...', '....#...', '........'],
+  next: ['...#....', '...##...', '...###..', '...####.', '...###..', '...##...', '...#....', '........'],
+  check: ['........', '.......#', '......##', '#....##.', '##..##..', '.####...', '..##....', '........']
+};
+const icon = (n, cls = 'ico') => `<svg class="${cls}" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true" fill="currentColor">${ART[n].map((row, y) => [...row].map((c, x) => c === '#' ? `<rect x="${x}" y="${y}" width="1" height="1"/>` : '').join('')).join('')}</svg>`;
+
 /* HOME */
-const APPS = [['TODAY', '◷', 'today'], ['JOT', '+', 'jot'], ['ROUTINES', '☰', 'routines'], ['FIND IT', '?', 'find'], ['PLANS', '▦', 'plans'], ['SETTINGS', '⚙', 'settings']];
+const APPS = [['TODAY', 'clock', 'today'], ['JOT', 'plus', 'jot'], ['ROUTINES', 'list', 'routines'], ['FIND IT', 'find', 'find'], ['PLANS', 'cal', 'plans'], ['SETTINGS', 'gear', 'settings']];
 SCREENS.home = () => {
   const due = dueJots()[0], nx = nextStart();
   let label = 'NOW', text = 'Nothing scheduled. You’re free.';
@@ -191,7 +205,7 @@ SCREENS.home = () => {
   else if (nx) { label = 'NOW'; text = nx.label.charAt(0).toUpperCase() + nx.label.slice(1); }
   return { title: 'JOT-IT!', html: `
     <button class="win wb" style="border:0;text-align:left;cursor:pointer" data-f data-act="open" data-arg="today"><span class="lab">${esc(label)}</span><span class="h1">${esc(text)}</span></button>
-    <div class="tiles">${APPS.map(([n, g, s]) => `<button class="tile${s === 'jot' ? ' y' : ''}" data-f data-act="open" data-arg="${s}"><i aria-hidden="true">${g}</i><b>${n}</b></button>`).join('')}</div>
+    <div class="tiles">${APPS.map(([n, g, s]) => `<button class="tile${s === 'jot' ? ' y' : ''}" data-f data-act="open" data-arg="${s}">${icon(g, '')}<b>${n}</b></button>`).join('')}</div>
     ${S.jots.filter(j => !j.done && !j.remindAt).length ? `<div class="note">${S.jots.filter(j => !j.done && !j.remindAt).length} jots in your inbox</div>` : ''}` };
 };
 ACT.open = s => go(s);
@@ -232,7 +246,7 @@ SCREENS.today = (v) => {
   }
   out += leaveWin();
   if (nx && nx.startBy > now()) out += `<div class="note">I’ll tell you when to ${esc(nx.label)}. You don’t have to watch the clock.</div>`;
-  return { title: '◀ TODAY', html: out };
+  return { title: '< TODAY', html: out };
 };
 const btn2 = (label, act, arg = '') => `<button class="link" data-f data-act="${act}" data-arg="${esc(arg)}">${label}</button>`;
 function leaveWin() {
@@ -252,9 +266,9 @@ ACT.focus25 = () => { S.focus = { start: now(), mins: 25, text: 'Focus block' };
 
 /* FOCUS: one thing, a timer, nothing else */
 SCREENS.focus = () => {
-  const f = S.focus; if (!f) return { title: '◀ FOCUS', html: '<div class="empty">Nothing running.</div>' };
+  const f = S.focus; if (!f) return { title: '< FOCUS', html: '<div class="empty">Nothing running.</div>' };
   const left = f.start + f.mins * MIN - now(), pct = Math.min(100, Math.max(0, 100 - left / (f.mins * MIN) * 100));
-  return { title: '◀ FOCUS', tick: 1000, html: `
+  return { title: '< FOCUS', tick: 1000, html: `
     <div class="pie" style="background:conic-gradient(#000 0 ${pct}%,#fff ${pct}% 100%)" role="img" aria-label="${mmss(left)} left"><div><b>${left > 0 ? mmss(left) : '0:00'}</b><span class="s">${left > 0 ? 'left' : 'time!'}</span></div></div>
     <div class="win wb" style="text-align:center"><span class="h1">${esc(f.text)}</span><span class="s">Just this. Everything else can wait.</span></div>
     <div class="btns wide">${btn('STOP', 'stopFocus')}${btn('DONE', 'doneFocus', '', 'go')}</div>` };
@@ -268,12 +282,12 @@ const WHENS = [['', 'NO REMINDER'], ['1h', 'IN 1 HOUR'], ['tonight', 'TONIGHT'],
 SCREENS.jot = (v) => {
   v.kind ??= 'todo'; v.when ??= '';
   const inbox = S.jots.filter(j => !j.done).sort((a, b) => b.created - a.created);
-  return { title: '◀ JOT', html: `
+  return { title: '< JOT', html: `
     ${win('GET IT OUT OF YOUR HEAD', `<textarea class="in" id="jotText" data-f placeholder="call dentist about thursday…" aria-label="Your jot">${esc(v.draft || '')}</textarea>
       <span class="lab">WHAT IS IT?</span><div class="chips">${KINDS.map(([k, l]) => `<button class="chip${v.kind === k ? ' on' : ''}" data-f data-act="jotKind" data-arg="${k}">${l}</button>`).join('')}</div>
       <span class="lab">REMIND ME</span><div class="chips">${WHENS.map(([k, l]) => `<button class="chip${v.when === k ? ' on' : ''}" data-f data-act="jotWhen" data-arg="${k}">${l}</button>`).join('')}</div>
       <div class="btns wide">${btn('SAVE', 'saveJot', '', 'go')}</div>`)}
-    ${win('INBOX', inbox.length ? `<div class="list">${inbox.map(j => `<button class="li" data-f data-act="openJot" data-arg="${j.id}"><span>${esc(j.text)}<span class="sub">${j.kind === 'unsure' ? 'not sure' : j.kind}${j.remindAt ? ' · ' + clock(j.remindAt) : ''}</span></span><span class="r">▶</span></button>`).join('')}</div>` : '<div class="empty">Empty. Nice and clear.</div>', inbox.length)}` };
+    ${win('INBOX', inbox.length ? `<div class="list">${inbox.map(j => `<button class="li" data-f data-act="openJot" data-arg="${j.id}"><span>${esc(j.text)}<span class="sub">${j.kind === 'unsure' ? 'not sure' : j.kind}${j.remindAt ? ' · ' + clock(j.remindAt) : ''}</span></span><span class="r">${icon('next')}</span></button>`).join('')}</div>` : '<div class="empty">Empty. Nice and clear.</div>', inbox.length)}` };
 };
 const keepDraft = () => { const t = document.getElementById('jotText'); if (t) top().draft = t.value; };
 ACT.jotKind = k => { keepDraft(); top().kind = k; render(); };
@@ -287,8 +301,8 @@ ACT.saveJot = () => {
 };
 ACT.openJot = id => go('jotItem', { id });
 SCREENS.jotItem = (v) => {
-  const j = S.jots.find(x => x.id === v.id); if (!j) return { title: '◀ JOT', html: '<div class="empty">Gone.</div>' };
-  return { title: '◀ JOT', html: `
+  const j = S.jots.find(x => x.id === v.id); if (!j) return { title: '< JOT', html: '<div class="empty">Gone.</div>' };
+  return { title: '< JOT', html: `
     ${win(j.kind === 'unsure' ? 'NOT SURE' : j.kind.toUpperCase(), `<span class="h1">${esc(j.text)}</span><span class="s">Jotted ${dayName(j.created)} ${clock(j.created)}${j.remindAt ? ' · reminder ' + clock(j.remindAt) : ''}</span>`)}
     ${win('ABOUT HOW LONG?', `<div class="chips">${[5, 15, 30, 60].map(m => `<button class="chip${(+j.est || 15) === m ? ' on' : ''}" data-f data-act="jotEst" data-arg="${m}">${m} MIN</button>`).join('')}</div><span class="s">Helps me suggest it when it fits your free time.</span>`)}
     <div class="btns wide">${btn('DELETE', 'delJot', j.id)}${btn('REMIND 1H', 'jotLater', j.id)}${btn('DONE', 'doneJotBack', j.id, 'go')}</div>` };
@@ -301,7 +315,7 @@ ACT.doneJotBack = id => { ACT.doneJot(id); back(); };
 /* FIND IT */
 SCREENS.find = (v) => {
   const q = (v.q || '').toLowerCase(), items = S.items.filter(i => !q || (i.name + ' ' + i.where).toLowerCase().includes(q)).sort((a, b) => b.at - a.at);
-  return { title: '◀ FIND IT', html: `
+  return { title: '< FIND IT', html: `
     ${win('WHERE DID I PUT…', `<input class="in" id="findQ" data-f type="search" value="${esc(v.q || '')}" placeholder="keys" aria-label="Search">
       <div class="list">${items.length ? items.map(i => `<button class="li" data-f data-act="editItem" data-arg="${i.id}"><span>${esc(i.name)}<span class="sub">${esc(i.where)}</span></span><span class="r">${ago(i.at)}</span></button>`).join('') : `<div class="empty">${S.items.length ? 'Nothing matches.' : 'Nothing noted yet. Next time you put something down, tell me where.'}</div>`}</div>`)}
     <div class="btns wide">${btn('I JUST PUT SOMETHING DOWN', 'newItem', '', 'go')}</div>` };
@@ -311,7 +325,7 @@ ACT.newItem = () => go('itemEdit', {});
 ACT.editItem = id => go('itemEdit', { id });
 SCREENS.itemEdit = (v) => {
   const i = S.items.find(x => x.id === v.id) || {};
-  return { title: '◀ FIND IT', html: `
+  return { title: '< FIND IT', html: `
     ${win(v.id ? 'MOVED IT?' : 'PUT SOMETHING DOWN', `<label class="field"><span class="lab">WHAT</span><input class="in" id="itName" data-f value="${esc(i.name || '')}" placeholder="Keys"></label>
       <label class="field"><span class="lab">WHERE</span><input class="in" id="itWhere" data-f value="${esc(i.where || '')}" placeholder="Hook by the front door"></label>
       <div class="btns wide">${v.id ? btn('DELETE', 'delItem', v.id) : ''}${btn('SAVE', 'saveItem', '', 'go')}</div>`)}` };
@@ -328,7 +342,7 @@ ACT.delItem = id => { S.items = S.items.filter(x => x.id !== id); save(); back()
 /* PLANS: things with a time. You tell me when; I work out when to start. */
 SCREENS.plans = () => {
   const list = S.events.filter(e => e.at > now() - 30 * MIN).sort((a, b) => a.at - b.at);
-  return { title: '◀ PLANS', html: `
+  return { title: '< PLANS', html: `
     ${win('COMING UP', list.length ? `<div class="list">${list.map(e => { const s = starts().find(x => x.id === e.id); return `<button class="li" data-f data-act="editPlan" data-arg="${e.id}"><span>${esc(e.name)}<span class="sub">${dayName(e.at)} · start by ${s ? clock(s.startBy) : '—'}</span></span><span class="r">${clock(e.at)}</span></button>`; }).join('')}</div>` : '<div class="empty">No plans yet.</div>')}
     <div class="btns wide">${btn('ADD A PLAN', 'newPlan', '', 'go')}</div>` };
 };
@@ -339,7 +353,7 @@ SCREENS.planEdit = (v) => {
   const e = S.events.find(x => x.id === v.id) || { name: '', at: Math.ceil((now() + 2 * 36e5) / (15 * MIN)) * 15 * MIN, prep: 20, travel: 15 };
   v.prep ??= e.prep; v.travel ??= e.travel;
   const opt = (k, vals) => `<div class="chips">${vals.map(m => `<button class="chip${+v[k] === m ? ' on' : ''}" data-f data-act="planOpt" data-arg="${k}:${m}">${m ? m + ' MIN' : 'NONE'}</button>`).join('')}</div>`;
-  return { title: '◀ PLANS', html: `
+  return { title: '< PLANS', html: `
     ${win(v.id ? 'EDIT PLAN' : 'NEW PLAN', `<label class="field"><span class="lab">WHAT</span><input class="in" id="plName" data-f value="${esc(v.name ?? e.name)}" placeholder="Class"></label>
       <label class="field"><span class="lab">WHEN IT STARTS</span><input class="in" id="plAt" data-f type="datetime-local" value="${v.at ?? localInput(e.at)}"></label>
       <span class="lab">GETTING READY TAKES</span>${opt('prep', [0, 10, 20, 30, 45])}
@@ -367,8 +381,8 @@ const TEMPLATES = {
   MEDS: { name: 'Meds', time: '09:00', doneBy: '09:05', steps: [['Take meds + water', 2]] },
   BLANK: { name: 'My routine', time: '09:00', doneBy: '', steps: [['First step', 5]] }
 };
-SCREENS.routines = () => ({ title: '◀ ROUTINES', html: `
-  ${win('YOUR ROUTINES', S.routines.length ? `<div class="list">${S.routines.map(r => `<button class="li" data-f data-act="openRoutine" data-arg="${r.id}"><span>${esc(r.name)}<span class="sub">${clock(at(routineTime(r)))} · ${routineMins(r)} min${ranToday(r) ? ' · done today' : ''}${suggestionsFor(r).length ? ' · ★ tip' : ''}</span></span><span class="r">▶</span></button>`).join('')}</div>` : '<div class="empty">None yet. Start with a template, it takes 30 seconds.</div>')}
+SCREENS.routines = () => ({ title: '< ROUTINES', html: `
+  ${win('YOUR ROUTINES', S.routines.length ? `<div class="list">${S.routines.map(r => `<button class="li" data-f data-act="openRoutine" data-arg="${r.id}"><span>${esc(r.name)}<span class="sub">${clock(at(routineTime(r)))} · ${routineMins(r)} min${ranToday(r) ? ' · done today' : ''}${suggestionsFor(r).length ? ' · NEW TIP' : ''}</span></span><span class="r">${icon('next')}</span></button>`).join('')}</div>` : '<div class="empty">None yet. Start with a template, it takes 30 seconds.</div>')}
   <div class="btns wide">${btn('NEW ROUTINE', 'newRoutine', '', 'go')}</div>` });
 ACT.newRoutine = () => go('routineEdit', { tpl: 'MORNING' });
 ACT.openRoutine = id => go('routine', { id });
@@ -378,7 +392,7 @@ SCREENS.routineEdit = (v) => {
     v.draft = r ? structuredClone(r) : { name: t.name, time: t.time, doneBy: t.doneBy, days: [0, 1, 2, 3, 4, 5, 6], steps: t.steps.map(([name, mins]) => ({ name, mins })), shift: null };
   }
   const d = v.draft;
-  return { title: '◀ ' + (v.id ? 'EDIT' : 'NEW') + ' ROUTINE', html: `
+  return { title: '< ' + (v.id ? 'EDIT' : 'NEW') + ' ROUTINE', html: `
     ${v.id ? '' : win('1 · START FROM', `<div class="chips">${Object.keys(TEMPLATES).map(k => `<button class="chip${v.tpl === k ? ' on' : ''}" data-f data-act="rtTpl" data-arg="${k}">${k}</button>`).join('')}</div>`)}
     ${win((v.id ? '' : '2 · ') + 'WHEN', `<label class="field"><span class="lab">NAME</span><input class="in" id="rtName" data-f value="${esc(d.name)}"></label>
       <div class="row"><label class="field" style="flex:1"><span class="lab">START AT</span><input class="in" id="rtTime" data-f type="time" value="${d.time}"></label><label class="field" style="flex:1"><span class="lab">DONE BY</span><input class="in" id="rtDone" data-f type="time" value="${d.doneBy || ''}"></label></div>
@@ -431,13 +445,13 @@ function suggestionsFor(r) {
   return out.filter(x => !S.dismissed.includes(x.key));
 }
 SCREENS.routine = (v) => {
-  const r = S.routines.find(x => x.id === v.id); if (!r) return { title: '◀ ROUTINES', html: '<div class="empty">Gone.</div>' };
+  const r = S.routines.find(x => x.id === v.id); if (!r) return { title: '< ROUTINES', html: '<div class="empty">Gone.</div>' };
   const tips = suggestionsFor(r), st = shiftStep(r), runs = S.runs.filter(x => x.rid === r.id && x.finished).length;
   v.tips = tips;
-  return { title: '◀ ' + r.name.toUpperCase(), html: `
+  return { title: '< ' + r.name.toUpperCase(), html: `
     ${win('TODAY', `<div class="row"><span class="h1">${clock(at(routineTime(r)))}</span><span class="t">${routineMins(r)} min${r.doneBy ? ' · done by ' + clock(at(r.doneBy)) : ''}</span></div>
       <div class="btns wide">${btn('EDIT', 'editRoutine', r.id)}${btn(S.run?.rid === r.id ? 'CONTINUE' : 'START NOW', 'startRoutine', r.id, 'go')}</div>`, ranToday(r) ? 'DONE TODAY' : '')}
-    ${st ? win('SHIFTING SLOWLY', `<span class="t">${clock(at(r.shift.from))} ▶▶ ${clock(at(r.shift.to))}</span><div style="display:flex;align-items:flex-end;gap:4px;height:60px">${Array.from({ length: st.total }, (_, k) => `<div style="flex:1;height:${10 + 50 * (k + 1) / st.total}px;background:${k + 1 < st.i ? '#000' : k + 1 === st.i ? 'var(--accent)' : '#fff'};box-shadow:inset 0 0 0 2px #000"></div>`).join('')}</div><span class="s">Step ${st.i} of ${st.total}. A missed day just repeats the step. Nothing resets.</span>`) : ''}
+    ${st ? win('SHIFTING SLOWLY', `<span class="t">${clock(at(r.shift.from))} &gt;&gt; ${clock(at(r.shift.to))}</span><div style="display:flex;align-items:flex-end;gap:4px;height:60px">${Array.from({ length: st.total }, (_, k) => `<div style="flex:1;height:${10 + 50 * (k + 1) / st.total}px;background:${k + 1 < st.i ? '#000' : k + 1 === st.i ? 'var(--accent)' : '#fff'};box-shadow:inset 0 0 0 2px #000"></div>`).join('')}</div><span class="s">Step ${st.i} of ${st.total}. A missed day just repeats the step. Nothing resets.</span>`) : ''}
     ${tips.length ? `<span class="lab" style="background:#fff;align-self:flex-start;padding:2px 4px">JOT-IT! NOTICED</span>` + tips.map((t, i) => `<div class="win wb"><span class="t">${esc(t.text)}</span><div class="btns">${btn('NO', 'tipNo', i)}${btn('YES', 'tipYes', i, 'y')}</div></div>`).join('') : win('LEARNING', `<span class="t">${runs < 3 ? `Run it ${3 - runs} more time${3 - runs === 1 ? '' : 's'} and I’ll start noticing your real timing.` : 'Your times look right. Nothing to change.'}</span>`)}
     ${win('STEPS', `<div class="list">${r.steps.map(s => `<div class="li"><span>${esc(s.name)}</span><span class="r">${s.mins} min</span></div>`).join('')}</div>`)}` };
 };
@@ -454,22 +468,22 @@ function startRun(r, open = true) {
 }
 ACT.startRoutine = id => { const r = S.routines.find(x => x.id === id); if (r) startRun(r); };
 SCREENS.run = () => {
-  const r = runRoutine(); if (!r) return { title: '◀ ROUTINE', html: '<div class="empty">Nothing running.</div>' };
+  const r = runRoutine(); if (!r) return { title: '< ROUTINE', html: '<div class="empty">Nothing running.</div>' };
   const R = S.run, todays = r.steps.map((s, i) => ({ ...s, i })).filter(s => !(s.off || []).includes(new Date().getDay()));
-  const cur = todays[R.step]; if (!cur) return { title: '◀ ROUTINE', html: '' };
+  const cur = todays[R.step]; if (!cur) return { title: '< ROUTINE', html: '' };
   const left = R.stepStart + cur.mins * MIN - now(), pct = Math.min(100, Math.max(0, 100 - left / (cur.mins * MIN) * 100));
   const remaining = todays.slice(R.step).reduce((a, s) => a + s.mins, 0) * MIN, finish = now() + Math.max(0, left) + remaining - cur.mins * MIN;
   let target = r.doneBy ? at(r.doneBy, R.start) : 0;
   if (target && target < R.start - 60 * MIN) target += 864e5;            // "done by" after midnight
   if (target && target - R.start > 6 * 36e5) target = 0;                  // running it at another time of day: no deadline
   const late = target ? Math.round((finish - target) / MIN) : 0;
-  return { title: '◀ ' + r.name.toUpperCase(), tick: 1000, html: `
+  return { title: '< ' + r.name.toUpperCase(), tick: 1000, html: `
     <span class="lab" style="text-align:center;background:#fff;align-self:center;padding:2px 6px">STEP ${R.step + 1} OF ${todays.length}</span>
     <div class="pie" style="background:conic-gradient(#000 0 ${pct}%,#fff ${pct}% 100%)" role="img" aria-label="${mmss(left)} left on this step"><div><b>${left > 0 ? mmss(left) : '+' + mmss(-left)}</b><span class="s">${left > 0 ? 'left' : 'over'}</span></div></div>
     <div class="win wb" style="text-align:center"><span class="h1">${esc(cur.name)}</span></div>
     <div class="btns wide">${btn('SKIP', 'runSkip')}${btn('DONE', 'runDone', '', 'go')}</div>
     ${win('NEXT', `<div class="list">${todays.slice(R.step + 1).map(s => `<div class="li"><span>${esc(s.name)}</span><span class="r">${s.mins} min</span></div>`).join('') || '<div class="empty">That’s the last one.</div>'}</div>`)}
-    ${target ? `<div class="note">${late > 1 ? 'About ' + late + ' min behind. Skip something?' : 'Done by ' + clock(target) + ' · on track ✓'}</div>` : ''}` };
+    ${target ? `<div class="note">${late > 1 ? 'About ' + late + ' min behind. Skip something?' : 'Done by ' + clock(target) + ' · on track'}</div>` : ''}` };
 };
 function runNext(skipped) {
   const r = runRoutine(), R = S.run; if (!r) return;
@@ -489,13 +503,13 @@ ACT.runSkip = () => runNext(true);
 SCREENS.settings = () => {
   const s = S.settings, tog = (k, label) => `<div class="row" style="align-items:center"><span class="t" style="flex:1">${label}</span><button class="tog${s[k] ? ' on' : ''}" data-f data-act="tog" data-arg="${k}" aria-pressed="${!!s[k]}">${s[k] ? 'ON' : 'OFF'}</button></div>`;
   const cyc = (k, label, unit = ' min') => `<div class="row" style="align-items:center"><span class="t" style="flex:1">${label}</span><button class="chip on" data-f data-act="cyc" data-arg="${k}" style="min-width:76px">${s[k]}${unit}</button></div>`;
-  return { title: '◀ SETTINGS', html: `
+  return { title: '< SETTINGS', html: `
     ${win('INSTEAD OF', `<span class="t strike">Class at 3:00 PM</span><span class="lab">JOT-IT! SAYS</span><span class="t">Free until 2:15. Then get ready. I’ll ping you.</span>`)}
     ${win('HOW I SHOW TIME', [tog('startNotAt', 'Say when to START, not when it is'), tog('showFree', 'Show free time left, not a countdown'), tog('suggestGaps', 'Suggest one thing for gaps over 15 min'), tog('waitingCheck', 'Check in if I’ve been "just waiting" for 20 min'), tog('showRealTime', 'Show the real event time too')].join(''))}
     ${win('REMINDERS', [cyc('buffer', 'Buffer before anything'), cyc('headsUp', 'Heads-up before'), cyc('nudgeEvery', 'Ask again every'), tog('quiet', 'Quiet hours 11:30p–7a (gentle ones wait)'), tog('haptics', 'Haptic clicks')].join('') + `<div class="btns">${btn(NATIVE ? 'SEND A TEST' : 'NEEDS THE IPHONE APP', 'testNotify')}</div>`)}
     ${win('BEFORE YOU LEAVE LIST', `<textarea class="in" id="leaveList" data-f aria-label="Before you leave list, one per line">${esc(S.leave.list.join('\n'))}</textarea><div class="btns">${btn('SAVE LIST', 'saveLeave')}</div>`)}
-    ${win('LOOK', `<span class="lab">SCREEN</span><div class="chips">${['#b4b4b4', '#9fb0d8', '#c7b0dc', '#b7cfa6'].map(c => `<button class="chip${s.ink === c ? ' on' : ''}" data-f data-act="ink" data-arg="${c}" style="box-shadow:inset 0 0 0 2px #000,inset 0 0 0 8px ${c}" aria-label="Screen tint ${c}">${s.ink === c ? '✓' : '&nbsp;'}</button>`).join('')}</div>
-      <span class="lab">HIGHLIGHT</span><div class="chips">${['#ffd23f', '#7fe0c4', '#ff9f80', '#9fc4ff'].map(c => `<button class="chip${s.accent === c ? ' on' : ''}" data-f data-act="accent" data-arg="${c}" style="background:${c};color:#000" aria-label="Highlight ${c}">${s.accent === c ? '✓' : '&nbsp;'}</button>`).join('')}</div>`)}
+    ${win('LOOK', `<span class="lab">SCREEN</span><div class="chips">${['#b4b4b4', '#9fb0d8', '#c7b0dc', '#b7cfa6'].map(c => `<button class="chip${s.ink === c ? ' on' : ''}" data-f data-act="ink" data-arg="${c}" style="box-shadow:inset 0 0 0 2px #000,inset 0 0 0 8px ${c}" aria-label="Screen tint ${c}">${s.ink === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>
+      <span class="lab">HIGHLIGHT</span><div class="chips">${['#ffd23f', '#7fe0c4', '#ff9f80', '#9fc4ff'].map(c => `<button class="chip${s.accent === c ? ' on' : ''}" data-f data-act="accent" data-arg="${c}" style="background:${c};color:#000" aria-label="Highlight ${c}">${s.accent === c ? 'OK' : '&nbsp;'}</button>`).join('')}</div>`)}
     <div class="note">Jot-It! · saved on this device only</div>` };
 };
 const CYCLES = { buffer: [0, 5, 10, 15, 20], headsUp: [0, 5, 10, 15], nudgeEvery: [2, 3, 5, 10] };
