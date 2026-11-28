@@ -3,3 +3,6 @@ ios/*.xcodeproj/
 ios/Info.plist
 ios/build/
 *.bundle
+ios/JotItWidget/Info.plist
+ios/*.entitlements
+ios/JotItWidget/*.entitlements

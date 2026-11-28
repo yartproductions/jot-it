@@ -211,8 +211,23 @@ function buildSchedule() {
   return out.sort((a, b) => a.at - b.at).slice(0, 60);
 }
 function routineFirst(id) { const r = S.routines.find(x => x.id === id); return r?.steps[0] ? 'First: ' + r.steps[0].name : 'Routine'; }
-let lastSig = '';
+let lastSig = '', lastWidget = '';
+// the widgets get what's coming up; they work out the minute-by-minute "free for…" themselves
+function widgetSnapshot() {
+  const t0 = now(), items = [...dayItems(t0), ...dayItems(t0 + 864e5)];
+  return { made: t0, accent: S.settings.accent, ink: S.settings.ink,
+    starts: starts(t0).slice(0, 40).map(x => ({ label: x.label, name: x.name, startBy: x.startBy, leaveBy: x.leaveBy ?? x.startBy, at: x.at, kind: x.kind })),
+    items: items.map(x => ({ name: x.name, type: x.type || x.kind, at: x.at, end: x.end })),
+    due: dueSoon(7).slice(0, 5).map(i => ({ title: i.title, course: i.course || '', due: i.due })) };
+}
+function syncWidget(force) {
+  if (!NATIVE) return;
+  const snap = widgetSnapshot(), sig = JSON.stringify({ ...snap, made: 0 });
+  if (!force && sig === lastWidget) return; lastWidget = sig;
+  native('widget', { data: snap });
+}
 function syncReminders() {
+  syncWidget();
   if (!NATIVE) return;
   const list = buildSchedule(), sig = JSON.stringify(list);
   if (sig === lastSig) return; lastSig = sig;
@@ -881,6 +896,6 @@ if (NATIVE) {
   canvasCall('status').then(r => { if (r?.connected) { S.canvas.connected = true; syncCanvas(); } });
   syncReminders();
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { updateEtas(); if (S.canvas.connected && now() - S.canvas.fetched > 30 * MIN) syncCanvas(); render(); if (NATIVE) native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); }); syncReminders(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { updateEtas(); syncWidget(true); if (S.canvas.connected && now() - S.canvas.fetched > 30 * MIN) syncCanvas(); render(); if (NATIVE) native('drain').then(r => { for (const a of (r?.actions || [])) applyAction(a.group, a.action); }); syncReminders(); } });
 window.jotitDebug = { S, buildSchedule, starts, nextStart, routineTime, suggestionsFor, go, render, save, updateEtas };
 })();

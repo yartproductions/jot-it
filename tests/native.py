@@ -47,6 +47,9 @@ with sync_playwright() as p:
     check('Done on a plan reminder marks you as on your way', pg.evaluate(f"!!jotitDebug.S.doneKeys['{key}'] && !jotitDebug.starts().some(x=>x.id==='e1')"))
     pg.click('#pad'); pg.wait_for_timeout(100)
     check('trackpad clicks reach the haptics engine', 'haptic' in ops())
+    w = [c for c in pg.evaluate('__calls') if c['op'] == 'widget']
+    snap = next((c['data'] for c in w if c['data']['starts']), {})
+    check('widgets get a snapshot of what\'s coming up', snap and snap['starts'] and all(k in snap['starts'][0] for k in ('label', 'name', 'startBy', 'leaveBy', 'at', 'kind')) and 'items' in snap and 'due' in snap, snap)
     # Canvas: connect from Settings, then Today, reminders and suggestions use what's due
     pg.click('#kHome'); pg.click('[data-act="open"][data-arg="settings"]'); pg.click('[data-act="cvConnect"]'); pg.wait_for_timeout(500)
     check('connecting Canvas syncs what\'s due', pg.evaluate("jotitDebug.S.canvas.connected && jotitDebug.S.canvas.items.length===2"))

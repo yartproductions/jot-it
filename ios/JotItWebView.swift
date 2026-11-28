@@ -79,6 +79,7 @@ struct JotItWebView: UIViewRepresentable {
             case "done": if let g = body["group"] as? String { r.cancel(group: g) }; replyHandler(["ok": true], nil)
             case "drain": replyHandler(["actions": r.drain()], nil)
             case "test": r.test(); replyHandler(["ok": true], nil)
+            case "widget": if let d = body["data"] { JotItShared.save(d) }; replyHandler(["ok": true], nil)
             default: replyHandler(nil, "unknown op")
             }
         }
